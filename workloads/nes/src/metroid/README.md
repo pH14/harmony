@@ -467,6 +467,15 @@ charge of about 9,016 bytes per snapshot. The shared target's `NesSnapshot<S>`
 is larger: it also holds the strategy's `Accumulator` and an observation with
 the decoded state inline, and its charge adds the accumulator's heap bytes.
 
+A power-on run to the ending needs `memory_mib` 8192. A power-on archive
+reaches Mother Brain's room with over a thousand tiers and 400,000 to 830,000
+live entries; at 2048 it is already at its limit there (2.14 GB resident), and
+eight power-on runs on the shared target cost 154 to 163 frames per try in the
+Mother Brain stage against 66 to 106 before it. Three power-on runs at 8192
+cost 63 to 79 frames per try in that stage, so at 2048 the same budget buys
+about half the Mother Brain tries. A run rooted in Tourian holds under 100
+tiers and costs 67 to 98 frames per try there at 2048.
+
 ## Named milestone evaluation
 
 `workload_diagnostics.named_progress` reports Morph Ball, Bombs, Long Beam,
