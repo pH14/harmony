@@ -227,7 +227,7 @@ with its length in front. A restore checks the declared length against the
 core's state size before it decompresses. The archive charges the compressed
 length plus the snapshot record, so a memory budget keeps more snapshots
 resident and replays fewer evicted parents. The SMB state of 12,912 bytes
-compresses about seven times. The Metroid state of 21,118 bytes, which includes
+compresses about seven times. The Metroid state of 21,182 bytes, which includes
 8 KiB of cartridge RAM, compresses to about 9 KB. Compression takes about 10 µs
 and decompression about 6 µs, against about 105 µs for one emulated frame.
 Super Tilt Bro keeps a live handle for the current state and exports
