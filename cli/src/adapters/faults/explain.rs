@@ -652,19 +652,12 @@ pub fn describe(action: &FaultAction, names: &Names) -> String {
             "flip one bit of a write on {}'s disk and restart it",
             node(index)
         ),
-        FaultOperation::DiskFailOnce(index, ticks) => {
-            let failure = process_proto::DiskFailure::from_choice(action.choice);
-            let class = match failure.class {
-                process_proto::DiskRequestClass::Write => "plain write",
-                process_proto::DiskRequestClass::Flush => "flush",
-            };
-            format!(
-                "fail the {} {class} on {}'s disk within {}",
-                ordinal(failure.skip + 1),
-                node(index),
-                span(ticks)
-            )
-        }
+        FaultOperation::DiskFailOnce(index, ticks) => format!(
+            "fail the {} on {}'s disk within {}",
+            process_proto::DiskFailure::from_choice(action.choice).request(),
+            node(index),
+            span(ticks)
+        ),
         FaultOperation::Clock {
             node: index,
             offset_ms,
@@ -686,17 +679,6 @@ pub fn describe(action: &FaultAction, names: &Names) -> String {
             span(ticks)
         ),
     }
-}
-
-fn ordinal(value: u64) -> String {
-    let suffix = match (value % 10, value % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{value}{suffix}")
 }
 
 fn clock_shift(offset_ms: i32, rate_ppm: i32) -> String {

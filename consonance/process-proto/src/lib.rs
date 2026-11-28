@@ -126,6 +126,11 @@ impl DiskFailure {
             skip: span + (choice & span),
         }
     }
+
+    #[must_use]
+    pub fn request(self) -> String {
+        format!("{} {}", ordinal(self.skip + 1), self.class.noun())
+    }
 }
 
 impl DiskRequestClass {
@@ -136,6 +141,33 @@ impl DiskRequestClass {
             Self::Flush => "flush",
         }
     }
+
+    #[must_use]
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Write => "plain write",
+            Self::Flush => "flush",
+        }
+    }
+
+    #[must_use]
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Write => "plain writes",
+            Self::Flush => "flushes",
+        }
+    }
+}
+
+fn ordinal(value: u64) -> String {
+    let suffix = match (value % 10, value % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{value}{suffix}")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -744,6 +776,20 @@ mod tests {
             }
         }
         assert_eq!(counts, [5; 8]);
+    }
+
+    #[test]
+    fn a_disk_failure_names_its_request_by_ordinal_and_class() {
+        let request = |choice| DiskFailure::from_choice(choice).request();
+        assert_eq!(request(0), "1st plain write");
+        assert_eq!(request(DiskFailure::FLUSH_BIT | (1 << 60)), "2nd flush");
+        assert_eq!(request(DiskFailure::FLUSH_BIT | (1 << 60) | 1), "3rd flush");
+        assert_eq!(request((3 << 60) | 3), "11th plain write");
+        assert_eq!(request((3 << 60) | 5), "13th plain write");
+        assert_eq!(request((4 << 60) | 6), "22nd plain write");
+        assert_eq!(request(u64::MAX), "255th flush");
+        assert_eq!(DiskRequestClass::Write.plural(), "plain writes");
+        assert_eq!(DiskRequestClass::Flush.plural(), "flushes");
     }
 
     #[test]

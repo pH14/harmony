@@ -2,7 +2,7 @@
 
 use std::io;
 
-use process_proto::{DiskFailure, DiskRequestClass};
+use process_proto::DiskFailure;
 
 pub const SECTOR_BYTES: usize = 512;
 pub const MIN_DISK_BYTES: u64 = 16 << 20;
@@ -66,41 +66,12 @@ impl DiskMode {
         match self {
             Self::Normal => "serves requests".to_owned(),
             Self::Error => "fails every request".to_owned(),
-            Self::FailOnce(failure) => format!(
-                "fails the {} {}",
-                ordinal(failure.skip + 1),
-                class_text(failure.class)
-            ),
+            Self::FailOnce(failure) => format!("fails the {}", failure.request()),
             Self::Stall { hold_nanos } => {
                 format!("stalls every request for {} ms", stall_millis(hold_nanos))
             }
         }
     }
-}
-
-fn class_text(class: DiskRequestClass) -> &'static str {
-    match class {
-        DiskRequestClass::Write => "plain write",
-        DiskRequestClass::Flush => "flush",
-    }
-}
-
-fn class_plural(class: DiskRequestClass) -> &'static str {
-    match class {
-        DiskRequestClass::Write => "plain writes",
-        DiskRequestClass::Flush => "flushes",
-    }
-}
-
-fn ordinal(value: u64) -> String {
-    let suffix = match (value % 10, value % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{value}{suffix}")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -148,25 +119,24 @@ impl FailOnceStatus {
 
     #[must_use]
     pub fn describe(&self, failure: DiskFailure) -> String {
-        let class = class_text(failure.class);
         let seen = format!(
-            "{} requests in the window, {} of them {}",
+            "{} requests since the table loaded, {} of them {}",
             self.requests,
             self.matched,
-            class_plural(failure.class)
+            failure.class.plural()
         );
         match &self.failed {
             Some(request) => format!(
-                "failed request {}, the {} {class}: {} sector {} for {} sectors; {seen}",
+                "failed request {}, the {}: {} sector {} for {} sectors; {seen}",
                 request.ordinal,
-                ordinal(failure.skip + 1),
+                failure.request(),
                 request.operation,
                 request.sector,
                 request.sectors
             ),
             None => format!(
-                "failed no request, since the {} {class} never came; {seen}",
-                ordinal(failure.skip + 1)
+                "failed no request, since the {} never came; {seen}",
+                failure.request()
             ),
         }
     }
@@ -1418,7 +1388,7 @@ mod tests {
         assert_eq!(
             fired.describe(write),
             "failed request 5, the 1st plain write: WRITE sector 2048 for 8 sectors; \
-             12 requests in the window, 3 of them plain writes"
+             12 requests since the table loaded, 3 of them plain writes"
         );
         let flush = DiskFailure::from_choice(DiskFailure::FLUSH_BIT | (1 << 60));
         let quiet = FailOnceStatus::parse("4 1 0").unwrap();
@@ -1426,14 +1396,14 @@ mod tests {
         assert_eq!(
             quiet.describe(flush),
             "failed no request, since the 2nd flush never came; \
-             4 requests in the window, 1 of them flushes"
+             4 requests since the table loaded, 1 of them flushes"
         );
         assert_eq!(
-            FailOnceStatus::parse("9 2 7 WRITE|PREFLUSH|FUA 0 0")
+            FailOnceStatus::parse("9 2 7 WRITE|FUA|META 10240 8")
                 .unwrap()
                 .failed
                 .map(|request| request.operation),
-            Some("WRITE|PREFLUSH|FUA".to_owned())
+            Some("WRITE|FUA|META".to_owned())
         );
         for malformed in [
             "",
@@ -1445,9 +1415,6 @@ mod tests {
         ] {
             assert_eq!(FailOnceStatus::parse(malformed), None, "{malformed}");
         }
-        assert_eq!(ordinal(11), "11th");
-        assert_eq!(ordinal(22), "22nd");
-        assert_eq!(ordinal(103), "103rd");
     }
 
     #[test]
