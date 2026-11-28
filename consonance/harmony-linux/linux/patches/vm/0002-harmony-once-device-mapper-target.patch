@@ -1,0 +1,293 @@
+Add a device-mapper target that fails one request of a class
+
+Harmony's fault search fails a single block request on one node's disk to
+test how the node's database handles one lost write or one lost flush while
+the page cache stays in place. The error target fails every request, so it
+cannot express this.
+
+Add the harmony-once target. Its table is
+
+  <dev_path> <offset> <write|flush> <skip>
+
+It remaps like the linear target and counts the requests of its class from
+the moment the table is loaded. It passes the first <skip> of them, fails the
+next with an I/O error, and passes every later request. A write request is a
+data write with none of REQ_PREFLUSH, REQ_FUA or REQ_META set, which leaves
+journal and metadata writes alone. A flush request is any request with
+REQ_PREFLUSH or REQ_FUA set. The target does not set flush_bypasses_map, so
+empty flushes reach its map function.
+
+Status reports the requests seen, the requests of the class seen and the
+ordinal among all requests of the failed one, or 0 while none has failed.
+After the failure it also reports the failed request's operation with its
+PREFLUSH, FUA and META flags, its first sector and its length in sectors.
+
+This patch is Linux-kernel code (GPL-2.0), carried as a kernel diff under
+consonance/harmony-linux/linux/patches/ per the repository's kernel-patch
+exception.
+
+---
+--- a/drivers/md/Kconfig
++++ b/drivers/md/Kconfig
+@@ -508,6 +508,16 @@
+ 
+ 	If unsure, say N.
+ 
++config DM_HARMONY_ONCE
++	tristate "Fail one request of a class"
++	depends on BLK_DEV_DM
++	help
++	A target that fails one plain write or one flush request after
++	passing a chosen number of them, and passes every other request.
++	Useful for testing.
++
++	If unsure, say N.
++
+ config DM_DUST
+ 	tristate "Bad sector simulation target"
+ 	depends on BLK_DEV_DM
+--- a/drivers/md/Makefile
++++ b/drivers/md/Makefile
+@@ -57,6 +57,7 @@
+ obj-$(CONFIG_DM_CRYPT)		+= dm-crypt.o
+ obj-$(CONFIG_DM_DELAY)		+= dm-delay.o
+ obj-$(CONFIG_DM_DUST)		+= dm-dust.o
++obj-$(CONFIG_DM_HARMONY_ONCE)	+= dm-harmony-once.o
+ obj-$(CONFIG_DM_FLAKEY)		+= dm-flakey.o
+ obj-$(CONFIG_DM_MULTIPATH)	+= dm-multipath.o dm-round-robin.o
+ obj-$(CONFIG_DM_MULTIPATH_QL)	+= dm-queue-length.o
+--- a/drivers/md/dm-harmony-once.c
++++ b/drivers/md/dm-harmony-once.c
+@@ -0,0 +1,232 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Fail one request of a chosen class and pass every other request.
++ *
++ * Table: <dev_path> <offset> <write|flush> <skip>
++ *
++ * The target counts the requests of its class from the moment the table is
++ * loaded. It passes the first <skip> of them, fails the next one with an I/O
++ * error, and passes every later request. A write request is a data write with
++ * none of REQ_PREFLUSH, REQ_FUA or REQ_META set. A flush request is any
++ * request with REQ_PREFLUSH or REQ_FUA set.
++ *
++ * Status reports the requests seen, the requests of the class seen and the
++ * ordinal of the failed request among all requests, or 0 when none has
++ * failed. Once a request has failed it also reports that request's operation,
++ * first sector and length in sectors.
++ */
++
++#include <linux/bio.h>
++#include <linux/blkdev.h>
++#include <linux/device-mapper.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++
++#define DM_MSG_PREFIX "harmony-once"
++
++enum once_class {
++	ONCE_WRITE,
++	ONCE_FLUSH,
++};
++
++struct once_c {
++	struct dm_dev *dev;
++	sector_t start;
++	enum once_class class;
++	u64 skip;
++	spinlock_t lock;
++	u64 requests;
++	u64 matched;
++	u64 failed;
++	blk_opf_t failed_opf;
++	sector_t failed_sector;
++	unsigned int failed_sectors;
++};
++
++static int once_ctr(struct dm_target *ti, unsigned int argc, char **argv)
++{
++	struct once_c *oc;
++	unsigned long long tmp;
++	char dummy;
++	int ret;
++
++	if (argc != 4) {
++		ti->error = "Invalid argument count";
++		return -EINVAL;
++	}
++
++	oc = kzalloc(sizeof(*oc), GFP_KERNEL);
++	if (!oc) {
++		ti->error = "Cannot allocate context";
++		return -ENOMEM;
++	}
++
++	ret = -EINVAL;
++	if (sscanf(argv[1], "%llu%c", &tmp, &dummy) != 1 || tmp != (sector_t)tmp) {
++		ti->error = "Invalid device sector";
++		goto bad;
++	}
++	oc->start = tmp;
++
++	if (!strcmp(argv[2], "write")) {
++		oc->class = ONCE_WRITE;
++	} else if (!strcmp(argv[2], "flush")) {
++		oc->class = ONCE_FLUSH;
++	} else {
++		ti->error = "Invalid request class";
++		goto bad;
++	}
++
++	if (sscanf(argv[3], "%llu%c", &tmp, &dummy) != 1) {
++		ti->error = "Invalid skip count";
++		goto bad;
++	}
++	oc->skip = tmp;
++
++	ret = dm_get_device(ti, argv[0], dm_table_get_mode(ti->table), &oc->dev);
++	if (ret) {
++		ti->error = "Device lookup failed";
++		goto bad;
++	}
++
++	spin_lock_init(&oc->lock);
++	ti->num_flush_bios = 1;
++	ti->num_discard_bios = 1;
++	ti->num_secure_erase_bios = 1;
++	ti->num_write_zeroes_bios = 1;
++	ti->private = oc;
++	return 0;
++
++bad:
++	kfree(oc);
++	return ret;
++}
++
++static void once_dtr(struct dm_target *ti)
++{
++	struct once_c *oc = ti->private;
++
++	dm_put_device(ti, oc->dev);
++	kfree(oc);
++}
++
++static bool once_matches(struct once_c *oc, struct bio *bio)
++{
++	if (oc->class == ONCE_FLUSH)
++		return op_is_flush(bio->bi_opf);
++	return bio_op(bio) == REQ_OP_WRITE && bio_has_data(bio) &&
++	       !(bio->bi_opf & (REQ_PREFLUSH | REQ_FUA | REQ_META));
++}
++
++static int once_map(struct dm_target *ti, struct bio *bio)
++{
++	struct once_c *oc = ti->private;
++	unsigned long flags;
++	bool fail = false;
++
++	spin_lock_irqsave(&oc->lock, flags);
++	oc->requests++;
++	if (once_matches(oc, bio)) {
++		oc->matched++;
++		if (oc->matched == oc->skip + 1) {
++			fail = true;
++			oc->failed = oc->requests;
++			oc->failed_opf = bio->bi_opf;
++			oc->failed_sector = bio->bi_iter.bi_sector;
++			oc->failed_sectors = bio_sectors(bio);
++		}
++	}
++	spin_unlock_irqrestore(&oc->lock, flags);
++
++	if (fail)
++		return DM_MAPIO_KILL;
++
++	bio_set_dev(bio, oc->dev->bdev);
++	bio->bi_iter.bi_sector = oc->start + dm_target_offset(ti, bio->bi_iter.bi_sector);
++	return DM_MAPIO_REMAPPED;
++}
++
++static void once_status(struct dm_target *ti, status_type_t type,
++			unsigned int status_flags, char *result, unsigned int maxlen)
++{
++	struct once_c *oc = ti->private;
++	const char *class = oc->class == ONCE_FLUSH ? "flush" : "write";
++	unsigned long flags;
++	size_t sz = 0;
++	u64 requests, matched, failed;
++	blk_opf_t opf;
++	sector_t sector;
++	unsigned int sectors;
++
++	switch (type) {
++	case STATUSTYPE_INFO:
++		spin_lock_irqsave(&oc->lock, flags);
++		requests = oc->requests;
++		matched = oc->matched;
++		failed = oc->failed;
++		opf = oc->failed_opf;
++		sector = oc->failed_sector;
++		sectors = oc->failed_sectors;
++		spin_unlock_irqrestore(&oc->lock, flags);
++		DMEMIT("%llu %llu %llu", requests, matched, failed);
++		if (failed) {
++			DMEMIT(" %s", blk_op_str(opf & REQ_OP_MASK));
++			if (opf & REQ_PREFLUSH)
++				DMEMIT("|PREFLUSH");
++			if (opf & REQ_FUA)
++				DMEMIT("|FUA");
++			if (opf & REQ_META)
++				DMEMIT("|META");
++			DMEMIT(" %llu %u", (unsigned long long)sector, sectors);
++		}
++		break;
++
++	case STATUSTYPE_TABLE:
++		DMEMIT("%s %llu %s %llu", oc->dev->name,
++		       (unsigned long long)oc->start, class, oc->skip);
++		break;
++
++	case STATUSTYPE_IMA:
++		DMEMIT_TARGET_NAME_VERSION(ti->type);
++		DMEMIT(",device_name=%s,start=%llu,class=%s,skip=%llu;",
++		       oc->dev->name, (unsigned long long)oc->start, class,
++		       oc->skip);
++		break;
++	}
++}
++
++static int once_prepare_ioctl(struct dm_target *ti, struct block_device **bdev,
++			      unsigned int cmd, unsigned long arg, bool *forward)
++{
++	struct once_c *oc = ti->private;
++
++	*bdev = oc->dev->bdev;
++	if (oc->start || ti->len != bdev_nr_sectors(oc->dev->bdev))
++		return 1;
++	return 0;
++}
++
++static int once_iterate_devices(struct dm_target *ti,
++				iterate_devices_callout_fn fn, void *data)
++{
++	struct once_c *oc = ti->private;
++
++	return fn(ti, oc->dev, oc->start, ti->len, data);
++}
++
++static struct target_type harmony_once_target = {
++	.name = "harmony-once",
++	.version = {1, 0, 0},
++	.module = THIS_MODULE,
++	.ctr = once_ctr,
++	.dtr = once_dtr,
++	.map = once_map,
++	.status = once_status,
++	.prepare_ioctl = once_prepare_ioctl,
++	.iterate_devices = once_iterate_devices,
++};
++module_dm(harmony_once);
++
++MODULE_DESCRIPTION(DM_NAME " target that fails one request of a class");
++MODULE_LICENSE("GPL");

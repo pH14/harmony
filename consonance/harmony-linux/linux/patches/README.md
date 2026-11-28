@@ -23,16 +23,31 @@ system call.
 
 ## VM series
 
-The VM series applies only to the x86 and arm64 VM kernels. Its patch gives
-each time namespace a realtime offset that can change while tasks use it. The
+The VM series applies only to the x86 and arm64 VM kernels. Its first patch
+gives each time namespace a realtime offset that can change while tasks use it.
+The
 process supervisor starts every node in its own time namespace and changes
 that offset to inject a per-node clock fault. CLOCK_REALTIME,
 CLOCK_REALTIME_COARSE and CLOCK_TAI reads, `gettimeofday`, `time` and the vDSO
 add the offset. Absolute realtime deadlines convert to host time when they are
 armed. CLOCK_MONOTONIC and CLOCK_BOOTTIME keep their fixed namespace offsets,
 and kernel-internal realtime uses such as file timestamps stay on host time.
-The UML trees lack the generic vDSO time-namespace support, so they omit this
-series.
+
+The second patch adds the `harmony-once` device-mapper target, built in as
+`DM_HARMONY_ONCE`. Its table is `<dev_path> <offset> <write|flush> <skip>`. It
+remaps like `linear`, passes the first `skip` requests of its class, fails the
+next with `EIO` and passes every later one. The write class is data writes
+without `REQ_PREFLUSH`, `REQ_FUA` or `REQ_META`, so ext4 journal and metadata
+writes pass. The flush class is every request with `REQ_PREFLUSH` or
+`REQ_FUA`; the target leaves `flush_bypasses_map` unset so empty flushes reach
+it. Its status line reports the requests seen, the requests of the class seen
+and the ordinal of the failed request, followed after the failure by that
+request's operation and flags, first sector and length in sectors. The
+supervisor loads it for a DiskFailOnce window
+([disk faults](../../supervisor/README.md#disk-faults)).
+
+The UML trees lack the generic vDSO time-namespace support and node disks, so
+they omit this series.
 
 ## Architecture series
 
