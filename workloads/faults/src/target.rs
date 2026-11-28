@@ -2311,6 +2311,22 @@ mod tests {
     }
 
     #[test]
+    fn a_fail_once_keeps_its_key_text_and_binary() {
+        let failure = FaultAction::from(FaultOperation::DiskFailOnce(1, ticks(300))).with_choice(5);
+        let mut key = [0_u8; OPERATION_KEY_WIDTH];
+        key[..5].copy_from_slice(&[17, 1, 0, 44, 1]);
+        assert_eq!(failure.operation.key_bytes(), key);
+        assert_eq!(
+            serde_json::to_string(&failure).unwrap(),
+            r#"{"operation":{"DiskFailOnce":[1,300]},"coverage_quantum":1024,"choice":5}"#
+        );
+        assert_eq!(
+            postcard::to_allocvec(&failure).unwrap(),
+            [17, 1, 172, 2, 128, 8, 5, 0]
+        );
+    }
+
+    #[test]
     fn a_choice_changes_the_action_key_and_entropy_seed() {
         let action = FaultAction::from(FaultOperation::Wait(ticks(4)));
         assert_eq!(action.entropy_seed(11), 11);

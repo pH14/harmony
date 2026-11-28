@@ -960,13 +960,50 @@ mod tests {
             |operation: &FaultOperation| matches!(operation, FaultOperation::DiskError(..)),
             |operation: &FaultOperation| matches!(operation, FaultOperation::DiskStall(..)),
             |operation: &FaultOperation| matches!(operation, FaultOperation::PowerLoss(..)),
-            |operation: &FaultOperation| matches!(operation, FaultOperation::DiskFailOnce(..)),
         ] {
             assert!(plain.iter().any(wanted));
         }
         assert_eq!(
             corrupted(&draw_operations(&vocabulary(vec![1]), 12)),
             BTreeSet::from([1])
+        );
+    }
+
+    #[test]
+    fn only_a_node_with_a_disk_draws_a_fail_once() {
+        let failed = |disks: Vec<u16>| {
+            let vocabulary = FaultVocabulary::new(3, Vec::new())
+                .and_then(|vocabulary| vocabulary.with_disks(disks))
+                .expect("vocabulary");
+            draw_operations(&vocabulary, 12)
+                .iter()
+                .filter_map(|operation| match *operation {
+                    FaultOperation::DiskFailOnce(node, _) => Some(node),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        assert!(failed(Vec::new()).is_empty());
+        assert_eq!(failed(vec![0, 2]), BTreeSet::from([0, 2]));
+    }
+
+    #[test]
+    fn a_bundle_without_a_disk_draws_what_it_drew_before_disk_fail_once() {
+        use sha2::{Digest, Sha256};
+
+        let vocabulary = FaultVocabulary::new(3, vec![1])
+            .expect("vocabulary")
+            .with_instrumented_events(true)
+            .with_clock_faults(true);
+        let mut rand = RomuDuoJrRand::with_seed(29);
+        let mut digest = Sha256::new();
+        for _ in 0..2_000 {
+            let action = sample_action(&mut rand, &vocabulary, 0b111, TICKS, None).expect("draw");
+            digest.update(postcard::to_allocvec(&action).expect("encode"));
+        }
+        assert_eq!(
+            format!("{:x}", digest.finalize()),
+            "903f674725c6517f3538dd51064571539d84b983a0d490384fc609d8b1b451eb"
         );
     }
 
