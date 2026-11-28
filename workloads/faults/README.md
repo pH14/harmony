@@ -627,54 +627,66 @@ supervisor loads the node disk's `harmony-once` device-mapper table for the
 window ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults),
 [kernel patches](../../consonance/harmony-linux/linux/patches/README.md)).
 
-The table counts the requests of one class from the window's start. The write
-class is a data write with none of the preflush, FUA or metadata flags, so
-ext4's journal writes pass and the failed write is file data or metadata
-written back in place. The flush class is any request with the preflush or FUA
-flag. The table passes the first K requests of its class, fails the next with
-`EIO`, and passes every later one. `DiskFailure::from_choice` decodes the
-action's `choice`: the top bit picks flushes over plain writes, bits 60 to 62
-hold an exponent e from 0 through 7, and K is 2^e - 1 plus the low e bits of
-the choice. K is then log-uniform from 0 through 254, and a choice of zero
-fails the first plain write. A choice with only the top bit set fails the
-first flush. The explanation tables name the request, as in `fail the 3rd
-flush on n2's disk within 0.64 s`.
+The table counts the requests of one class from the moment it loads, and each
+submitted request counts once. The write class is a data write with neither
+the FUA nor the metadata flag, so ext4's journal writes pass and the failed
+write is file data or metadata written back in place. The flush class is an
+empty flush or a data write with the FUA flag, such as a jbd2 commit block.
+The table passes the first K requests of its class, fails the next with `EIO`,
+and passes every later one. `DiskFailure::from_choice` decodes the action's
+`choice`: the top bit picks flushes over plain writes, bits 60 to 62 hold an
+exponent e from 0 through 7, and K is 2^e - 1 plus the low e bits of the
+choice. K is then log-uniform from 0 through 254, and a choice of zero fails
+the first plain write. A choice with only the top bit set fails the first
+flush. The explanation tables name the request, as in `fail the 3rd flush on
+n2's disk within 0.64 s`.
 
-When the window closes, the supervisor logs which request failed, by its
-number among the window's requests, its operation and flags, its first sector
-and its length, or that the class never reached K + 1 requests. The node is
-excused for an exit from the window's start until it is ready again after the
-close, and a later exit is a violation. The draw offers the nodes with a disk,
-the vocabulary names the kind `disk_fail_once`, and one window lasts the
-action's duration.
+A power loss, a corruption or a remount of the node's disk inside the window
+loads a new table, which counts from zero again, so a window can fail one
+request per table load. Each time a table leaves, at the window's close or at
+a reload, the supervisor logs which request it failed, by its number among the
+table's requests, its operation and flags, its first sector and its length, or
+that the class never reached K + 1 requests. A node exit inside the window is
+excused. If a table of the window failed a request, the node's next exit is
+excused whenever it comes, because the error can wait in the page cache and
+reach the node at a later `fsync`; that excuse ends once the node restarts,
+for any cause, and passes its ready probe. A window that failed no request
+excuses no exit after its close. The draw offers the nodes with a disk, the
+vocabulary names the kind `disk_fail_once`, and one window lasts the action's
+duration.
 
 [`tests/disk-fail-once`](tests/disk-fail-once) runs the fault with one node, a
 16 MiB disk and no database. Its node program writes pattern A to a page of a
-file on the disk and calls `fsync`, waits for its hook, writes pattern B over
-the page and calls `fdatasync`, reads the page, and calls `fdatasync` again.
-After a restart it reads the page. It reports each result as an SDK
-`Sometimes` message. It uses `fdatasync` for the second write because the file
-then needs no journal commit: `fsync` would also commit the inode's new
-modification time, and a failed flush of that commit aborts ext4's journal.
-`write.json` fails the first plain write in the window, and `flush.json` the
-first flush, and each ends with a `PowerLoss` of the node that keeps no
-unflushed write. With the write class, the first `fdatasync` fails with `EIO`,
-the read returns pattern B from the page cache, the second `fdatasync`
-succeeds, and after the power loss the disk holds pattern A. With the flush
-class, the write of B reaches the disk and its flush fails, so the first
-`fdatasync` fails with `EIO`; the second `fdatasync` sends a flush that
-passes, so after the power loss the disk holds pattern B. Neither close
-remounts the disk.
+file on the disk and calls `fsync`, waits for a hook, writes pattern B over
+the page and syncs it, reads the page, and calls `fdatasync`. After a restart
+it reads the page. It reports each result as an SDK `Sometimes` message and
+opens the file without access-time updates, so that its reads start no
+journal handle. Hook 1 has it sync B with `fdatasync`, which needs no journal
+commit for an overwrite, and hook 2 with `fsync`, which also commits the
+inode's new modification time. `write.json` fails the first plain write in
+the window and `flush.json` the first flush, both after hook 1, and
+`commit.json` fails the first flush after hook 2, which is the jbd2 commit
+block. Each ends with a `PowerLoss` of the node that keeps no unflushed write.
+With the write class, the first sync fails with `EIO`, the read returns
+pattern B from the page cache, `fdatasync` succeeds, and after the power loss
+the disk holds pattern A. With the flush class, the write of B reaches the
+disk and its flush fails, so the first sync fails with `EIO`; `fdatasync`
+sends a flush that passes, so after the power loss the disk holds pattern B.
+Neither close remounts the disk. With the commit, the failed commit block
+aborts ext4's journal and the sync fails with `EIO`. The later `fdatasync`
+waits on no new transaction and succeeds, and the filesystem stays writable,
+because ext4 sees the abort only at its next journal handle. The timestamp
+update the supervisor makes on the disk's root at the close starts that
+handle, the filesystem goes read-only, and the supervisor restarts the node on
+the remounted disk.
 
 `run.sh HARMONY KERNEL INITRAMFS OUT` builds the image with podman from local
-base images, replays each input twice with `harmony debug run --repeat 2`,
-and runs `check.py`, which requires these messages and one supervisor line
-naming the failed request in each replay, and the same line and messages in
-both replays. It needs KVM and a guest kernel and initramfs built from the
-same tree, so CI does not run it. On x86-64 KVM the write input failed
-request 1 of 2 in its window, a `WRITE` of 8 sectors at sector 10328, and the
-flush input failed request 2 of 3, an empty `WRITE|PREFLUSH`, in both replays,
-and the two replays of each input ended at one state hash.
+base images for the host's architecture, replays each input twice with
+`harmony debug run --repeat 2`, and runs `check.py`, which requires these
+messages, one supervisor line naming the failed request of the expected class
+and the expected number of remounts in each replay, and the same lines and
+messages in both replays. It needs KVM and a guest kernel and initramfs built
+from the same tree, so CI does not run it.
 
 ## Execution
 

@@ -98,7 +98,7 @@ func node() {
 		record("after the restart the read finds " + contents(file))
 		idle()
 	}
-	file, err := os.OpenFile(dataPath, os.O_RDWR|os.O_CREATE, 0o644)
+	file, err := os.OpenFile(dataPath, os.O_RDWR|os.O_CREATE|syscall.O_NOATIME, 0o644)
 	if err != nil {
 		record("open: " + outcome(err))
 		idle()
@@ -113,34 +113,50 @@ func node() {
 		}
 	}
 	record("step 1: write A and fsync: " + outcome(result))
+	sync, syncName := syscall.Fdatasync, "fdatasync"
 	for {
-		if _, err := os.Stat(markerPath); err == nil {
+		if armed, err := os.ReadFile(markerPath); err == nil {
+			if string(armed) == "fsync" {
+				sync, syncName = syscall.Fsync, "fsync"
+			}
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	time.Sleep(time.Second)
-	record("step 3: write B and fdatasync: " + outcome(overwrite(file, 'B', syscall.Fdatasync)))
+	record("step 3: write B and " + syncName + ": " + outcome(overwrite(file, 'B', sync)))
 	record("step 4: the read finds " + contents(file))
 	record("step 5: fdatasync: " + outcome(syscall.Fdatasync(int(file.Fd()))))
 	idle()
 }
 
+func arm(content string) {
+	staged := markerPath + ".staged"
+	err := os.WriteFile(staged, []byte(content), 0o644)
+	if err == nil {
+		err = os.Rename(staged, markerPath)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
 func main() {
+	const usage = "usage: disk-fail-once node|arm|arm-fsync"
 	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: disk-fail-once node|arm")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	switch os.Args[1] {
 	case "node":
 		node()
 	case "arm":
-		if err := os.WriteFile(markerPath, nil, 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
+		arm("")
+	case "arm-fsync":
+		arm("fsync")
 	default:
-		fmt.Fprintln(os.Stderr, "usage: disk-fail-once node|arm")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 }

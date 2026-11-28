@@ -13,11 +13,24 @@ STEPS = [
 EXPECTED = {
     "write": {
         "failed": "the 1st plain write: WRITE ",
+        "remounts": 0,
         "messages": STEPS + ["after the restart the read finds pattern A"],
     },
     "flush": {
-        "failed": "the 1st flush: ",
+        "failed": "the 1st flush: WRITE|PREFLUSH ",
+        "remounts": 0,
         "messages": STEPS + ["after the restart the read finds pattern B"],
+    },
+    "commit": {
+        "failed": "the 1st flush: WRITE|FUA|META ",
+        "remounts": 1,
+        "messages": [
+            "step 1: write A and fsync: ok",
+            "step 3: write B and fsync: input/output error",
+            "step 4: the read finds pattern B",
+            "step 5: fdatasync: ok",
+            "after the restart the read finds pattern B",
+        ],
     },
 }
 
@@ -31,8 +44,8 @@ def lines(replay, text):
     ]
 
 
-def check(directory, class_name, expected):
-    report = json.loads((directory / class_name / "report.json").read_text())
+def check(directory, input_name, expected):
+    report = json.loads((directory / input_name / "report.json").read_text())
     replays = report["replays"]
     problems = []
     if len(replays) != 2:
@@ -42,7 +55,7 @@ def check(directory, class_name, expected):
         run = replay["run"]
         failed = lines(replay, "fail-once disk")
         seen.append((failed, sorted(replay["sometimes"])))
-        print(f"{class_name} replay {run}: state {replay['state_hash']}")
+        print(f"{input_name} replay {run}: state {replay['state_hash']}")
         for line in failed:
             print(f"  {line}")
         for message in sorted(replay["sometimes"]):
@@ -52,8 +65,13 @@ def check(directory, class_name, expected):
         if len(failed) != 1 or "failed request" not in failed[0] or expected["failed"] not in failed[0]:
             problems.append(f"replay {run} fail-once lines: {failed}")
         remounted = lines(replay, "failed disk remounted")
-        if remounted:
-            problems.append(f"replay {run} remounted the disk: {remounted}")
+        for line in remounted:
+            print(f"  {line}")
+        if len(remounted) != expected["remounts"]:
+            problems.append(f"replay {run} remounted the disk {len(remounted)} times: {remounted}")
+        ordered = lines(replay, "node 0 ")
+        if failed and remounted and ordered.index(failed[0]) > ordered.index(remounted[0]):
+            problems.append(f"replay {run} logged the remount before the failed request")
         missing = [message for message in expected["messages"] if message not in replay["sometimes"]]
         if missing:
             problems.append(f"replay {run} is missing {missing}")
@@ -68,8 +86,8 @@ def main():
         return 2
     directory = pathlib.Path(sys.argv[1])
     problems = []
-    for class_name, expected in EXPECTED.items():
-        problems += [f"{class_name}: {problem}" for problem in check(directory, class_name, expected)]
+    for input_name, expected in EXPECTED.items():
+        problems += [f"{input_name}: {problem}" for problem in check(directory, input_name, expected)]
     for problem in problems:
         print(f"FAIL {problem}")
     if not problems:

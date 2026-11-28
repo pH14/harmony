@@ -14,9 +14,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
 tool=${HARMONY_CONTAINER_TOOL:-podman}
 tag=localhost/harmony-disk-fail-once
+case "$(uname -m)" in
+    x86_64) platform=linux/amd64 ;;
+    aarch64) platform=linux/arm64 ;;
+    *) echo "unsupported host architecture: $(uname -m)" >&2; exit 2 ;;
+esac
 
 mkdir -p "$out"
-"$tool" build --pull=never --network=none --format docker --platform=linux/amd64 \
+"$tool" build --pull=never --network=none --format docker --platform="$platform" \
     --file "$here/Dockerfile" --tag "$tag" "$repo"
 rm -f "$out/image.oci"
 "$tool" save --format oci-archive --output "$out/image.oci" "$tag"
@@ -32,9 +37,9 @@ ram_mib = 1024
 package = "faults"
 EOF
 
-for class in write flush; do
-    rm -rf "${out:?}/$class"
+for input in write flush commit; do
+    rm -rf "${out:?}/$input"
     "$harmony" debug run "$out/image.oci" --config "$out/harmony.toml" --seed 1 \
-        --actions "$here/$class.json" --repeat 2 --out "$out/$class"
+        --actions "$here/$input.json" --repeat 2 --out "$out/$input"
 done
 python3 "$here/check.py" "$out"
