@@ -1341,7 +1341,6 @@ mod runtime {
                 let check = supervisor.remount_check(&actions, index);
                 if let Some(check) = check.filter(|check| check.closing.is_none()) {
                     remount_read_only_disk(check, nodes, supervisor, &mut runtime, tick)?;
-                    report_fail_once(supervisor, &mut runtime, tick);
                 }
                 apply(action, spec, bundle, nodes, supervisor, &mut runtime, tick)?;
                 report_fail_once(supervisor, &mut runtime, tick);
@@ -1641,7 +1640,7 @@ mod runtime {
     fn report_fail_once(supervisor: &mut Supervisor, runtime: &mut HookRuntime, tick: u64) {
         for report in runtime.disks.take_fail_once_reports() {
             log(tick, &report.describe());
-            if report.failed() {
+            if report.leaves_an_error() {
                 supervisor.note_failed_request(report.node);
             }
         }
@@ -1662,10 +1661,12 @@ mod runtime {
             supervisor.note_killed_for_remount(node);
         }
         if let Some(plan) = runtime.disks.remount(node)? {
+            report_fail_once(supervisor, runtime, tick);
             log(
                 tick,
                 &format!("node {node} failed disk remounted: {}", plan.describe()),
             );
+            supervisor.note_disk_remounted(node);
         }
         supervisor.note_process_transition();
         Ok(())
@@ -2347,13 +2348,15 @@ mod runtime {
         #[test]
         fn a_node_exit_after_a_fail_once_window_is_excused_only_if_it_failed_a_request() {
             let exits = [(0, Some(ExitStatus::from_raw(1 << 8)))];
+            let mut window = ActiveWindows::new();
+            window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
+            let mut inside = Supervisor::new(1);
+            inside.tick(&window, &[]);
+            inside.tick(&window, &[0]);
+            assert!(node_exit_violations(&mut inside, &exits, false).is_empty());
             for failed in [false, true] {
                 let mut supervisor = Supervisor::new(1);
-                let mut window = ActiveWindows::new();
-                window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
                 supervisor.tick(&window, &[]);
-                supervisor.tick(&window, &[0]);
-                assert!(node_exit_violations(&mut supervisor, &exits, false).is_empty());
                 supervisor.tick(&ActiveWindows::new(), &[]);
                 if failed {
                     supervisor.note_failed_request(0);

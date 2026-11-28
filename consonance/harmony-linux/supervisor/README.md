@@ -574,7 +574,9 @@ Four more windows act on a node's disk:
   the preflush flag into an empty flush, whose error it drops, and the data
   without the flag; the target passes that empty flush uncounted and counts
   the data, so a jbd2 commit block is one flush, logged as `WRITE|FUA|META`,
-  and a preflush data write without FUA or metadata is one plain write. ext4
+  and a preflush data write without FUA or metadata is one plain write. If the
+  device is suspended between the two stages, the data goes through the next
+  table, so the outgoing table misses that request in its total. ext4
   tags its journal writes as metadata, so the write class fails file data or
   metadata written back in place. The target passes the first K requests of the class,
   fails the next with `EIO`, and passes every later request, so the page cache
@@ -596,7 +598,8 @@ Four more windows act on a node's disk:
   ext4 turns that into a read-only filesystem at the next journal handle
   start, which `syncfs` does not make. So the close first sets the change time
   of the mount's root, keeping its access and modification times, which starts
-  a handle on the root's own inode and creates nothing on the node's disk. It
+  a handle on the root's own inode and creates nothing on the node's disk; the
+  inode update adds one journal write to the disk's write log. It
   then calls `syncfs` and ignores its result, because `syncfs` reports the
   failed write's error to the supervisor's descriptor whether or not the node
   has already seen it, and treats the close as a host reboot only when the
@@ -612,12 +615,18 @@ corruption window, the supervisor does not report the node exiting on its own
 for the rest of the execution, because a node may stop on purpose when its disk
 fails. A fail-once window excuses an exit from its opening until the first
 poll tick after its close, since the supervisor processes the deaths it reaps
-before it ends an excuse. If a table of the window failed a request, the
-node's next exit is excused whenever it comes, because the error can wait in
-the page cache and reach the node at a later `fsync`; the excuse ends at the
+before it ends an excuse. If the table in place at the close failed a request,
+the error can wait in the page cache and reach the node at a later `fsync`, so
+the node's next exit is excused whenever it comes; the excuse ends at the
 first poll tick at which no readiness probe is pending after the node next
-restarts, for any cause. A window that failed no request excuses no later
-exit. A node that exits
+restarts, for any cause. An exit inside the window does not use up that
+excuse: if the node restarted after the table loaded, the restarted node is
+excused until it is ready. A process restarted after the failure that opens
+the file before any process has seen the kept error can get `EIO` from its
+first `fsync` after it is ready, and that exit is reported. A power loss, corruption or remount unmounts the
+filesystem and drops the page cache with any kept error, so it ends the
+excuse, and a table it replaces leaves none. A window that failed no request
+excuses no later exit. A node that exits
 during an error, stall or fail-once window stays down until the window closes,
 then restarts after a fault. For a node without a disk, error, stall and
 fail-once windows do nothing and a corruption window only restarts the node.

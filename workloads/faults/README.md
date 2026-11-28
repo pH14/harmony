@@ -647,11 +647,18 @@ request per table load. Each time a table leaves, at the window's close or at
 a reload, the supervisor logs which request it failed, by its number among the
 table's requests, its operation and flags, its first sector and its length, or
 that the class never reached K + 1 requests. A node exit inside the window is
-excused. If a table of the window failed a request, the node's next exit is
-excused whenever it comes, because the error can wait in the page cache and
-reach the node at a later `fsync`; that excuse ends once the node restarts,
-for any cause, and passes its ready probe. A window that failed no request
-excuses no exit after its close. The draw offers the nodes with a disk, the
+excused. If the table in place at the close failed a request, the node's next
+exit is excused whenever it comes, because the error can wait in the page
+cache and reach the node at a later `fsync`; that excuse ends once the node
+restarts, for any cause, and passes its ready probe, and a node that already
+restarted after the table loaded is excused only until it is ready. A process
+restarted after the failure that opens the file before any process has seen
+the kept error can get `EIO` from its first `fsync` after it is ready, and
+that exit is reported. A power
+loss, corruption or remount drops the page cache, so it ends the excuse. A
+window that failed no request excuses no exit after its close. The close
+updates the change time of the disk's root, which adds a journal write to the
+disk's write log. The draw offers the nodes with a disk, the
 vocabulary names the kind `disk_fail_once`, and one window lasts the action's
 duration.
 

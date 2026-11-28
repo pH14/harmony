@@ -147,12 +147,18 @@ pub struct FailOnceReport {
     pub node: u16,
     pub failure: DiskFailure,
     pub status: FailOnceStatus,
+    pub unmounted: bool,
 }
 
 impl FailOnceReport {
     #[must_use]
     pub fn failed(&self) -> bool {
         self.status.failed.is_some()
+    }
+
+    #[must_use]
+    pub fn leaves_an_error(&self) -> bool {
+        self.failed() && !self.unmounted
     }
 
     #[must_use]
@@ -1447,8 +1453,16 @@ mod tests {
             node: 2,
             failure,
             status: FailOnceStatus::parse("12 3 5 WRITE 2048 8").unwrap(),
+            unmounted: false,
         };
         assert!(fired.failed());
+        assert!(fired.leaves_an_error());
+        let cut = FailOnceReport {
+            unmounted: true,
+            ..fired.clone()
+        };
+        assert!(cut.failed());
+        assert!(!cut.leaves_an_error());
         assert!(
             fired
                 .describe()
@@ -1458,8 +1472,10 @@ mod tests {
             node: 0,
             failure,
             status: FailOnceStatus::parse("4 1 0").unwrap(),
+            unmounted: false,
         };
         assert!(!quiet.failed());
+        assert!(!quiet.leaves_an_error());
         assert!(
             quiet
                 .describe()
