@@ -1044,9 +1044,11 @@ starts every member with `ETCD_VERIFY=all`, so etcd checks its own backend and
 raft invariants as it runs and panics when one fails; a failed check stops the
 member, which the harness then reports as a node that exited without an injected
 fault. That report is not made for the rest of an execution once a disk window
-has opened on the node, so after a disk fault a failed check shows only as the
-panic in the member's log. The checks add no measurable wall time and about 5%
-to peak memory.
+has opened on the node, nor for a member that dies while it restarts after an
+injected fault and before its ready probe passes, so in both cases a failed
+check shows only as the panic in the member's log. Measured on v3.6.4 with
+three members and no node disks, the checks add no measurable wall time and
+about 5% to peak memory.
 `bundle-snapshot` runs three members with `--snapshot-count 10` and
 `--snapshot-catchup-entries 10`, so a member that falls behind by a few
 writes is sent a snapshot rather than log entries, and sets
