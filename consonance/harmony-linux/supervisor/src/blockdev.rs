@@ -412,28 +412,44 @@ impl Disk {
         &mut self,
         mapper: &Mapper,
         outgoing: DiskMode,
+        unmounting: bool,
         target: &str,
         params: &str,
     ) -> Result<(), String> {
         let name = self.name();
         mapper.suspend(&name)?;
-        if let DiskMode::FailOnce(failure) = outgoing {
-            let line = mapper.status(&name)?;
-            let status = FailOnceStatus::parse(&line)
-                .ok_or_else(|| format!("{name}: harmony-once status {line:?}"))?;
-            self.reports.push(FailOnceReport {
-                node: self.spec.node,
-                failure,
-                status,
-            });
-        }
-        mapper.load(&name, self.sectors(), target, params)?;
-        mapper.resume(&name)
+        let replaced = self
+            .report_outgoing(mapper, &name, outgoing, unmounting)
+            .and_then(|()| mapper.load(&name, self.sectors(), target, params));
+        let resumed = mapper.resume(&name);
+        replaced.and(resumed)
+    }
+
+    fn report_outgoing(
+        &mut self,
+        mapper: &Mapper,
+        name: &str,
+        outgoing: DiskMode,
+        unmounting: bool,
+    ) -> Result<(), String> {
+        let DiskMode::FailOnce(failure) = outgoing else {
+            return Ok(());
+        };
+        let line = mapper.status(name)?;
+        let status = FailOnceStatus::parse(&line)
+            .ok_or_else(|| format!("{name}: harmony-once status {line:?}"))?;
+        self.reports.push(FailOnceReport {
+            node: self.spec.node,
+            failure,
+            status,
+            unmounted: unmounting,
+        });
+        Ok(())
     }
 
     fn apply_mode(&mut self, mapper: &Mapper, outgoing: DiskMode) -> Result<(), String> {
         let (target, params) = self.mode.table(&self.log);
-        self.replace_table(mapper, outgoing, target, &params)
+        self.replace_table(mapper, outgoing, false, target, &params)
     }
 
     fn restore_mode(&mut self, mapper: &Mapper) -> Result<(), String> {
@@ -567,7 +583,7 @@ impl Disk {
         mapper.suspend(&log_name)?;
         self.finish_fold()?;
         self.retire_log(mapper, "error", "")?;
-        self.replace_table(mapper, self.mode, "error", "")?;
+        self.replace_table(mapper, self.mode, true, "error", "")?;
         rustix::mount::unmount(Path::new(&self.spec.path), UnmountFlags::DETACH)
             .map_err(|error| format!("unmount {}: {error}", self.spec.path))?;
         mapper.remove(&name)?;
