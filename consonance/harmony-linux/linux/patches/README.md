@@ -35,18 +35,26 @@ and kernel-internal realtime uses such as file timestamps stay on host time.
 
 The second patch adds the `harmony-once` device-mapper target, built in as
 `DM_HARMONY_ONCE`. Its table is `<dev_path> <offset> <write|flush> <skip>`. It
-remaps like `linear`, passes the first `skip` requests of its class, fails the
-next with `EIO` and passes every later one. The write class is data writes
-without `REQ_PREFLUSH`, `REQ_FUA` or `REQ_META`, so ext4's journal writes,
-which carry `REQ_META`, pass. The flush class is every request with `REQ_PREFLUSH` or
-`REQ_FUA`; the target leaves `flush_bypasses_map` unset so empty flushes reach
-it. Its status line reports the requests seen, the requests of the class seen
+remaps like `linear`, with `linear`'s `DM_TARGET_PASSES_INTEGRITY` and
+`DM_TARGET_NOWAIT` features, passes the first `skip` requests of its class,
+fails the next with `EIO` and passes every later one. Each submitted request
+counts once. The target leaves `flush_bypasses_map` unset, so device mapper
+sends a data write with `REQ_PREFLUSH` to it as an empty flush and then as the
+data without `REQ_PREFLUSH`, and drops the empty flush's error when it
+reissues the data. The target reads that flush's `dm_io` through the private
+`dm-core.h` header, passes it uncounted, and counts the request at its data
+stage. The write class is data writes without `REQ_FUA` or `REQ_META`, so
+ext4's journal writes, which carry `REQ_META`, pass, and a preflush data write
+without either flag counts as one write. The flush class is empty flushes
+submitted on their own and data writes with `REQ_FUA`, so a jbd2 commit block,
+which carries `REQ_PREFLUSH`, `REQ_FUA` and `REQ_META`, counts as one flush at
+its data stage. Its status line reports the requests seen, the requests of the class seen
 and the ordinal of the failed request, followed after the failure by that
 request's operation and flags, first sector and length in sectors. The
 supervisor loads it for a DiskFailOnce window
 ([disk faults](../../supervisor/README.md#disk-faults)), and
 [`workloads/faults/tests/disk-fail-once`](../../../../workloads/faults/tests/disk-fail-once)
-replays one failed write and one failed flush through it.
+replays a failed write, a failed flush and a failed journal commit through it.
 
 The UML trees lack the generic vDSO time-namespace support and node disks, so
 they omit this series.

@@ -11,11 +11,23 @@ Add the harmony-once target. Its table is
 
 It remaps like the linear target and counts the requests of its class from
 the moment the table is loaded. It passes the first <skip> of them, fails the
-next with an I/O error, and passes every later request. A write request is a
-data write with none of REQ_PREFLUSH, REQ_FUA or REQ_META set, which leaves
-ext4's journal writes alone. A flush request is any request with
-REQ_PREFLUSH or REQ_FUA set. The target does not set flush_bypasses_map, so
-empty flushes reach its map function.
+next with an I/O error, and passes every later request.
+
+Each submitted request counts once. Device mapper sends a flush with data as
+an empty flush, whose error it discards when it reissues the data, and then
+as the data without REQ_PREFLUSH. The target passes that empty flush without
+counting it and counts the request at its data stage. It does not set
+flush_bypasses_map, so every flush and every data stage reaches its map
+function. A flush request is an empty flush submitted on its own or a data
+write with REQ_FUA set, which includes a flush with data and REQ_FUA such as
+a jbd2 commit block. A write request is a data write with neither REQ_FUA nor
+REQ_META set, which leaves ext4's journal writes alone; the data stage of a
+flush with data and neither flag counts as a write request.
+
+The target reads the dm_io of each flush clone through dm-core.h, the
+private header the other device-mapper sources in drivers/md include, to
+tell an empty flush submitted on its own from the first stage of a flush
+with data.
 
 Status reports the requests seen, the requests of the class seen and the
 ordinal among all requests of the failed one, or 0 while none has failed.
@@ -58,7 +70,7 @@ exception.
  obj-$(CONFIG_DM_MULTIPATH_QL)	+= dm-queue-length.o
 --- a/drivers/md/dm-harmony-once.c
 +++ b/drivers/md/dm-harmony-once.c
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,251 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Fail one request of a chosen class and pass every other request.
@@ -67,15 +79,22 @@ exception.
 + *
 + * The target counts the requests of its class from the moment the table is
 + * loaded. It passes the first <skip> of them, fails the next one with an I/O
-+ * error, and passes every later request. A write request is a data write with
-+ * none of REQ_PREFLUSH, REQ_FUA or REQ_META set. A flush request is any
-+ * request with REQ_PREFLUSH or REQ_FUA set.
++ * error, and passes every later request.
++ *
++ * Each submitted request counts once. Device mapper sends a flush with data
++ * as an empty flush, whose error it drops when it reissues the data, and then
++ * as the data without REQ_PREFLUSH, so the target passes that empty flush
++ * uncounted and counts the request at its data stage. A flush request is an
++ * empty flush submitted on its own or a data write with REQ_FUA. A write
++ * request is a data write with neither REQ_FUA nor REQ_META.
 + *
 + * Status reports the requests seen, the requests of the class seen and the
 + * ordinal of the failed request among all requests, or 0 when none has
 + * failed. Once a request has failed it also reports that request's operation,
 + * first sector and length in sectors.
 + */
++
++#include "dm-core.h"
 +
 +#include <linux/bio.h>
 +#include <linux/blkdev.h>
@@ -172,12 +191,21 @@ exception.
 +	kfree(oc);
 +}
 +
++static bool once_preflush_of_data(struct bio *bio)
++{
++	struct dm_target_io *tio = container_of(bio, struct dm_target_io, clone);
++
++	return (bio->bi_opf & REQ_PREFLUSH) && tio->io->requeue_flush_with_data;
++}
++
 +static bool once_matches(struct once_c *oc, struct bio *bio)
 +{
++	bool data_write = bio_op(bio) == REQ_OP_WRITE && bio_has_data(bio);
++
 +	if (oc->class == ONCE_FLUSH)
-+		return op_is_flush(bio->bi_opf);
-+	return bio_op(bio) == REQ_OP_WRITE && bio_has_data(bio) &&
-+	       !(bio->bi_opf & (REQ_PREFLUSH | REQ_FUA | REQ_META));
++		return (bio->bi_opf & REQ_PREFLUSH) ||
++		       (data_write && (bio->bi_opf & REQ_FUA));
++	return data_write && !(bio->bi_opf & (REQ_PREFLUSH | REQ_FUA | REQ_META));
 +}
 +
 +static int once_map(struct dm_target *ti, struct bio *bio)
@@ -186,19 +214,21 @@ exception.
 +	unsigned long flags;
 +	bool fail = false;
 +
-+	spin_lock_irqsave(&oc->lock, flags);
-+	oc->requests++;
-+	if (once_matches(oc, bio)) {
-+		oc->matched++;
-+		if (oc->matched == oc->skip + 1) {
-+			fail = true;
-+			oc->failed = oc->requests;
-+			oc->failed_opf = bio->bi_opf;
-+			oc->failed_sector = bio->bi_iter.bi_sector;
-+			oc->failed_sectors = bio_sectors(bio);
++	if (!once_preflush_of_data(bio)) {
++		spin_lock_irqsave(&oc->lock, flags);
++		oc->requests++;
++		if (once_matches(oc, bio)) {
++			oc->matched++;
++			if (oc->matched == oc->skip + 1) {
++				fail = true;
++				oc->failed = oc->requests;
++				oc->failed_opf = bio->bi_opf;
++				oc->failed_sector = bio->bi_iter.bi_sector;
++				oc->failed_sectors = bio_sectors(bio);
++			}
 +		}
++		spin_unlock_irqrestore(&oc->lock, flags);
 +	}
-+	spin_unlock_irqrestore(&oc->lock, flags);
 +
 +	if (fail)
 +		return DM_MAPIO_KILL;
@@ -279,6 +309,7 @@ exception.
 +static struct target_type harmony_once_target = {
 +	.name = "harmony-once",
 +	.version = {1, 0, 0},
++	.features = DM_TARGET_PASSES_INTEGRITY | DM_TARGET_NOWAIT,
 +	.module = THIS_MODULE,
 +	.ctr = once_ctr,
 +	.dtr = once_dtr,
