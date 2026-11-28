@@ -1341,16 +1341,12 @@ mod runtime {
                 let check = supervisor.remount_check(&actions, index);
                 if let Some(check) = check.filter(|check| check.closing.is_none()) {
                     remount_read_only_disk(check, nodes, supervisor, &mut runtime, tick)?;
+                    report_fail_once(supervisor, &mut runtime, tick);
                 }
                 apply(action, spec, bundle, nodes, supervisor, &mut runtime, tick)?;
+                report_fail_once(supervisor, &mut runtime, tick);
                 if let Some(check) = check.filter(|check| check.closing.is_some()) {
                     remount_read_only_disk(check, nodes, supervisor, &mut runtime, tick)?;
-                }
-                for report in runtime.disks.take_fail_once_reports() {
-                    log(tick, &report.describe());
-                    if report.failed() {
-                        supervisor.note_failed_request(report.node);
-                    }
                 }
             }
             if tick.is_multiple_of(COMPACT_POLL_TICKS) {
@@ -1640,6 +1636,15 @@ mod runtime {
             return Err(format!("{error}; infrastructure state: {publish}"));
         }
         Err(error)
+    }
+
+    fn report_fail_once(supervisor: &mut Supervisor, runtime: &mut HookRuntime, tick: u64) {
+        for report in runtime.disks.take_fail_once_reports() {
+            log(tick, &report.describe());
+            if report.failed() {
+                supervisor.note_failed_request(report.node);
+            }
+        }
     }
 
     fn remount_read_only_disk(
