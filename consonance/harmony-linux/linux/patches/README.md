@@ -37,14 +37,16 @@ The second patch adds the `harmony-once` device-mapper target, built in as
 `DM_HARMONY_ONCE`. Its table is `<dev_path> <offset> <write|flush> <skip>`. It
 remaps like `linear`, passes the first `skip` requests of its class, fails the
 next with `EIO` and passes every later one. The write class is data writes
-without `REQ_PREFLUSH`, `REQ_FUA` or `REQ_META`, so ext4 journal and metadata
-writes pass. The flush class is every request with `REQ_PREFLUSH` or
+without `REQ_PREFLUSH`, `REQ_FUA` or `REQ_META`, so ext4's journal writes,
+which carry `REQ_META`, pass. The flush class is every request with `REQ_PREFLUSH` or
 `REQ_FUA`; the target leaves `flush_bypasses_map` unset so empty flushes reach
 it. Its status line reports the requests seen, the requests of the class seen
 and the ordinal of the failed request, followed after the failure by that
 request's operation and flags, first sector and length in sectors. The
 supervisor loads it for a DiskFailOnce window
-([disk faults](../../supervisor/README.md#disk-faults)).
+([disk faults](../../supervisor/README.md#disk-faults)), and
+[`workloads/faults/tests/disk-fail-once`](../../../../workloads/faults/tests/disk-fail-once)
+replays one failed write and one failed flush through it.
 
 The UML trees lack the generic vDSO time-namespace support and node disks, so
 they omit this series.

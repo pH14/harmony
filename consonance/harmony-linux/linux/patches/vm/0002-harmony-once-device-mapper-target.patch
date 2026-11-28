@@ -13,7 +13,7 @@ It remaps like the linear target and counts the requests of its class from
 the moment the table is loaded. It passes the first <skip> of them, fails the
 next with an I/O error, and passes every later request. A write request is a
 data write with none of REQ_PREFLUSH, REQ_FUA or REQ_META set, which leaves
-journal and metadata writes alone. A flush request is any request with
+ext4's journal writes alone. A flush request is any request with
 REQ_PREFLUSH or REQ_FUA set. The target does not set flush_bypasses_map, so
 empty flushes reach its map function.
 
