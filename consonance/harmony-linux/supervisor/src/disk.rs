@@ -142,6 +142,29 @@ impl FailOnceStatus {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FailOnceReport {
+    pub node: u16,
+    pub failure: DiskFailure,
+    pub status: FailOnceStatus,
+}
+
+impl FailOnceReport {
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.status.failed.is_some()
+    }
+
+    #[must_use]
+    pub fn describe(&self) -> String {
+        format!(
+            "node {} fail-once disk {}",
+            self.node,
+            self.status.describe(self.failure)
+        )
+    }
+}
+
 fn stall_millis(hold_nanos: u64) -> u64 {
     hold_nanos
         .div_ceil(1_000_000)
@@ -1415,6 +1438,33 @@ mod tests {
         ] {
             assert_eq!(FailOnceStatus::parse(malformed), None, "{malformed}");
         }
+    }
+
+    #[test]
+    fn a_fail_once_report_names_its_node_and_whether_a_request_failed() {
+        let failure = DiskFailure::from_choice(0);
+        let fired = FailOnceReport {
+            node: 2,
+            failure,
+            status: FailOnceStatus::parse("12 3 5 WRITE 2048 8").unwrap(),
+        };
+        assert!(fired.failed());
+        assert!(
+            fired
+                .describe()
+                .starts_with("node 2 fail-once disk failed request 5, the 1st plain write")
+        );
+        let quiet = FailOnceReport {
+            node: 0,
+            failure,
+            status: FailOnceStatus::parse("4 1 0").unwrap(),
+        };
+        assert!(!quiet.failed());
+        assert!(
+            quiet
+                .describe()
+                .starts_with("node 0 fail-once disk failed no request")
+        );
     }
 
     #[test]

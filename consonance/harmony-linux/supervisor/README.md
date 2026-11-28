@@ -568,27 +568,39 @@ Four more windows act on a node's disk:
   a target from the guest kernel's
   [VM patch series](../linux/patches/README.md). It maps the disk as the linear
   table does and counts the requests of one class from the moment it loads:
-  plain writes, which carry data and none of the preflush, FUA or metadata
-  flags, or flushes, which carry the preflush or FUA flag. ext4 tags its
-  journal writes as metadata, so the write class fails file data or metadata
-  written back in place. The target passes the first K requests of the class,
+  plain writes, which are data writes with neither the FUA nor the metadata
+  flag, or flushes, which are empty flushes and data writes with the FUA flag.
+  Each submitted request counts once. Device mapper splits a data write with
+  the preflush flag into an empty flush, whose error it drops, and the data
+  without the flag; the target passes that empty flush uncounted and counts
+  the data, so a jbd2 commit block is one flush, logged as `WRITE|FUA|META`,
+  and a preflush data write without FUA or metadata is one plain write. ext4
+  tags its journal writes as metadata, so the write class fails file data or
+  metadata written back in place. The target passes the first K requests of the class,
   fails the next with `EIO`, and passes every later request, so the page cache
   keeps the data of a failed write and the node keeps running.
   `DiskFailure::from_choice` in `process-proto` decodes the choice: the top bit
   picks flushes over plain writes, bits 60 to 62 hold an exponent e, and K is
   2^e - 1 plus the low e bits of the choice, so K runs from 0 through 254 with
-  each exponent equally likely. When the window closes, the supervisor reads
-  the target's status and logs the outcome before it loads the linear table:
+  each exponent equally likely. Whenever a `harmony-once` table leaves, at the
+  window's close or when a power loss, corruption or remount inside the window
+  reloads it, the supervisor suspends the device, reads the target's status,
+  and logs the outcome before it loads the next table:
   `node N fail-once disk failed request 5, the 1st plain write: WRITE sector
-  2048 for 8 sectors; 12 requests in the window, 3 of them plain writes`, or
-  `failed no request, since the 2nd flush never came` when the class never
-  reached K + 1 requests. The request number counts every request the table
-  saw, and the operation lists its preflush, FUA and metadata flags. The close
-  calls `syncfs` and ignores its result, because `syncfs` reports the failed
-  write's error to the supervisor's descriptor whether or not the node has
-  already seen it, and treats the close as a host reboot only when the filesystem is read-only
-  or shut down. A power loss or corruption inside the window reloads the
-  table, which counts again from zero, and the count before it is not logged.
+  2048 for 8 sectors; 12 requests since the table loaded, 3 of them plain
+  writes`, or `failed no request, since the 2nd flush never came` when the
+  class never reached K + 1 requests. The request number counts every request
+  the table saw, and the operation lists its preflush, FUA and metadata flags.
+  A reloaded table counts again from zero, so a window can fail one request
+  per table load. jbd2 only marks its journal aborted when a commit fails, and
+  ext4 turns that into a read-only filesystem at the next journal handle
+  start, which `syncfs` does not make. So the close first sets the change time
+  of the mount's root, keeping its access and modification times, which starts
+  a handle on the root's own inode and creates nothing on the node's disk. It
+  then calls `syncfs` and ignores its result, because `syncfs` reports the
+  failed write's error to the supervisor's descriptor whether or not the node
+  has already seen it, and treats the close as a host reboot only when the
+  filesystem is read-only or shut down.
 
 When disk windows overlap, the disk loads the error table while an error
 window is open, then the fail-once table, then the stall table. Once an error
@@ -598,10 +610,14 @@ closes last. A power loss or corruption remounts the disk with the linear table
 and then loads the table of any open disk window. After an error, stall or
 corruption window, the supervisor does not report the node exiting on its own
 for the rest of the execution, because a node may stop on purpose when its disk
-fails. After a fail-once window, it excuses an exit from the window's opening
-until the first poll tick after the close at which no readiness probe is
-pending: a node that stops at the failed request and restarts is excused until
-the workload is ready again, and a later exit is reported. A node that exits
+fails. A fail-once window excuses an exit from its opening until the first
+poll tick after its close, since the supervisor processes the deaths it reaps
+before it ends an excuse. If a table of the window failed a request, the
+node's next exit is excused whenever it comes, because the error can wait in
+the page cache and reach the node at a later `fsync`; the excuse ends at the
+first poll tick at which no readiness probe is pending after the node next
+restarts, for any cause. A window that failed no request excuses no later
+exit. A node that exits
 during an error, stall or fail-once window stays down until the window closes,
 then restarts after a fault. For a node without a disk, error, stall and
 fail-once windows do nothing and a corruption window only restarts the node.

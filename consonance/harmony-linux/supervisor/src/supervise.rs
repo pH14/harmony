@@ -100,9 +100,16 @@ pub struct RemountCheck {
 enum ExitExcuse {
     #[default]
     None,
-    UntilReady,
     Window,
     Always,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum FailedRequestExcuse {
+    #[default]
+    None,
+    UntilRestart,
+    UntilReady,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -148,7 +155,24 @@ struct NodeState {
     disk_faulted: bool,
     close_sync: CloseSync,
     exit_excuse: ExitExcuse,
+    failed_request: FailedRequestExcuse,
+    closed_fail_once: bool,
+    death_excused: bool,
     published_park: Option<EventPark>,
+}
+
+impl NodeState {
+    fn excused(&self) -> bool {
+        self.exit_excuse != ExitExcuse::None
+            || self.failed_request != FailedRequestExcuse::None
+            || self.closed_fail_once
+    }
+
+    fn restarted(&mut self) {
+        if self.failed_request == FailedRequestExcuse::UntilRestart {
+            self.failed_request = FailedRequestExcuse::UntilReady;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +210,9 @@ impl ProcessSupervisor {
                     disk_faulted: false,
                     close_sync: CloseSync::IgnoreErrors,
                     exit_excuse: ExitExcuse::None,
+                    failed_request: FailedRequestExcuse::None,
+                    closed_fail_once: false,
+                    death_excused: false,
                     published_park: None,
                 };
                 node_count
@@ -256,12 +283,8 @@ impl ProcessSupervisor {
 
     fn tick_steps(&mut self, steps: &[ActiveWindows], deaths: &[u16]) -> Vec<Action> {
         self.counters.ticks += 1;
-        if self.workload_ready {
-            for state in &mut self.nodes {
-                if state.exit_excuse == ExitExcuse::UntilReady {
-                    state.exit_excuse = ExitExcuse::None;
-                }
-            }
+        for state in &mut self.nodes {
+            state.death_excused = false;
         }
         for &node in deaths {
             let natural = {
@@ -270,10 +293,11 @@ impl ProcessSupervisor {
                 };
                 let event_kill_death = state.event_kill_death;
                 state.event_kill_death = false;
+                let excused = state.excused();
+                state.death_excused = excused;
                 if !state.alive {
                     continue;
                 }
-                let excused = state.exit_excuse != ExitExcuse::None;
                 let natural = !state.expected_down && !event_kill_death && !excused;
                 state.restart_after_fault = state.expected_down || event_kill_death || excused;
                 state.alive = false;
@@ -286,6 +310,12 @@ impl ProcessSupervisor {
                 if !self.recovery_pending {
                     self.natural_deaths.push(node);
                 }
+            }
+        }
+        for state in &mut self.nodes {
+            state.closed_fail_once = false;
+            if self.workload_ready && state.failed_request == FailedRequestExcuse::UntilReady {
+                state.failed_request = FailedRequestExcuse::None;
             }
         }
 
@@ -363,7 +393,8 @@ impl ProcessSupervisor {
                 }
                 if !matches!(mode, DiskMode::FailOnce(_)) && state.exit_excuse == ExitExcuse::Window
                 {
-                    state.exit_excuse = ExitExcuse::UntilReady;
+                    state.exit_excuse = ExitExcuse::None;
+                    state.closed_fail_once = true;
                 }
                 actions.push(Action::SetDiskMode {
                     node,
@@ -442,6 +473,7 @@ impl ProcessSupervisor {
                 state.event_kill_death = false;
                 state.restart_after_fault = false;
                 state.published_park = None;
+                state.restarted();
                 self.counters.restarts += 1;
                 if let Some(window) = now_event_kill {
                     actions.push(Action::ArmEventKill(node, window.rarity, window.start));
@@ -477,6 +509,7 @@ impl ProcessSupervisor {
             self.nodes[index].event_kill_death = false;
             self.nodes[index].restart_after_fault = false;
             self.nodes[index].published_park = None;
+            self.nodes[index].restarted();
             self.counters.restarts += 1;
             if let Some(window) = self.event_kill_selected[index] {
                 actions.push(Action::ArmEventKill(node, window.rarity, window.start));
@@ -558,6 +591,12 @@ impl ProcessSupervisor {
                 })
             }
             _ => None,
+        }
+    }
+
+    pub fn note_failed_request(&mut self, node: u16) {
+        if let Some(state) = self.nodes.get_mut(usize::from(node)) {
+            state.failed_request = FailedRequestExcuse::UntilRestart;
         }
     }
 
@@ -739,7 +778,7 @@ impl ProcessSupervisor {
     pub fn exit_excused(&self, node: u16) -> bool {
         self.nodes
             .get(usize::from(node))
-            .is_some_and(|state| state.exit_excuse != ExitExcuse::None)
+            .is_some_and(|state| state.death_excused || state.excused())
     }
 
     #[must_use]
@@ -1256,7 +1295,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fail_once_window_closes_without_sync_errors_and_excuses_exits_until_ready() {
+    fn a_fail_once_window_closes_without_sync_errors_and_excuses_exits_inside_it() {
         let mut sup = Supervisor::new(1);
         let failure = process_proto::DiskFailure::from_choice(0);
         let window = active(&[(0, ProcessAction::DiskFailOnce { choice: 0 })]);
@@ -1270,6 +1309,7 @@ mod tests {
         );
         assert!(sup.exit_excused(0));
         assert_eq!(sup.tick(&window, &[0]), []);
+        assert!(sup.exit_excused(0));
         assert!(sup.take_natural_deaths().is_empty());
         let close = sup.tick(&ActiveWindows::new(), &[]);
         assert_eq!(
@@ -1294,28 +1334,98 @@ mod tests {
                 starting: true
             })
         );
-        sup.note_workload_ready(false);
+        assert!(sup.disk_faulted(0));
+    }
+
+    fn closed_fail_once(failed: bool) -> Supervisor {
+        let mut sup = Supervisor::new(1);
+        sup.tick(
+            &active(&[(0, ProcessAction::DiskFailOnce { choice: 0 })]),
+            &[],
+        );
         assert_eq!(
-            sup.tick(&ActiveWindows::new(), &[0]),
-            [Action::Start {
+            sup.tick(&ActiveWindows::new(), &[]),
+            [Action::SetDiskMode {
                 node: 0,
-                after_fault: true
+                mode: DiskMode::Normal,
+                close: CloseSync::IgnoreErrors,
             }]
         );
+        if failed {
+            sup.note_failed_request(0);
+        }
+        sup
+    }
+
+    fn restart(after_fault: bool) -> [Action; 1] {
+        [Action::Start {
+            node: 0,
+            after_fault,
+        }]
+    }
+
+    #[test]
+    fn a_fail_once_window_that_failed_a_request_excuses_the_next_exit_whenever_it_comes() {
+        let mut sup = closed_fail_once(true);
+        for _ in 0..9 {
+            assert_eq!(sup.tick(&ActiveWindows::new(), &[]), []);
+        }
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[0]), restart(true));
+        assert!(sup.exit_excused(0));
         assert!(sup.take_natural_deaths().is_empty());
+        assert_eq!(sup.counters().unexpected_deaths, 0);
+    }
+
+    #[test]
+    fn a_failed_request_excuse_ends_once_a_restarted_node_passes_its_ready_probe() {
+        let mut sup = closed_fail_once(true);
+        sup.note_workload_ready(false);
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[0]), restart(true));
+        assert!(sup.exit_excused(0));
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[0]), restart(true));
         assert!(sup.exit_excused(0));
         sup.note_workload_ready(true);
-        assert_eq!(
-            sup.tick(&ActiveWindows::new(), &[0]),
-            [Action::Start {
-                node: 0,
-                after_fault: false
-            }]
-        );
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[]), []);
         assert!(!sup.exit_excused(0));
-        assert!(sup.disk_faulted(0));
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[0]), restart(false));
+        assert!(!sup.exit_excused(0));
         assert_eq!(sup.take_natural_deaths(), [0]);
         assert_eq!(sup.counters().unexpected_deaths, 1);
+    }
+
+    #[test]
+    fn a_fail_once_window_that_failed_no_request_excuses_no_exit_after_its_close() {
+        let mut sup = closed_fail_once(false);
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[]), []);
+        assert!(!sup.exit_excused(0));
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[0]), restart(false));
+        assert!(!sup.exit_excused(0));
+        assert_eq!(sup.take_natural_deaths(), [0]);
+        assert_eq!(sup.counters().unexpected_deaths, 1);
+    }
+
+    #[test]
+    fn an_exit_reaped_one_poll_after_a_fail_once_close_is_excused() {
+        let mut sup = closed_fail_once(false);
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[0]), restart(true));
+        assert!(sup.exit_excused(0));
+        assert!(sup.take_natural_deaths().is_empty());
+        assert_eq!(sup.counters().unexpected_deaths, 0);
+    }
+
+    #[test]
+    fn an_error_window_after_a_fail_once_window_silences_later_exits() {
+        let mut sup = closed_fail_once(false);
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[]), []);
+        sup.tick(&active(&[(0, ProcessAction::DiskError)]), &[]);
+        sup.tick(&ActiveWindows::new(), &[]);
+        for _ in 0..3 {
+            assert_eq!(sup.tick(&ActiveWindows::new(), &[]), []);
+        }
+        assert_eq!(sup.tick(&ActiveWindows::new(), &[0]), restart(true));
+        assert!(sup.exit_excused(0));
+        assert!(sup.take_natural_deaths().is_empty());
+        assert_eq!(sup.counters().unexpected_deaths, 0);
     }
 
     #[test]
