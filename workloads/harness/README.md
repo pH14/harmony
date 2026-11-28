@@ -1039,7 +1039,12 @@ Data lives under `/tmp/etcd/<member>` and logs in `/tmp/etcd/<member>.log`,
 which both bundles declare with `log` lines. `bundle-single` also makes the
 member's data directory a 256 MiB node disk: etcd preallocates a 64 MiB WAL
 file. Members use etcd's default flags unless the bundle adds more: `node.sh`
-passes every argument after the member index and count to etcd.
+passes every argument after the member index and count to etcd. `node.sh` also
+starts every member with `ETCD_VERIFY=all`, so etcd checks its own backend and
+raft invariants as it runs and panics when one fails; a failed check stops the
+member, which the harness then reports as a node that exited without an injected
+fault. On etcd v3.6.4, one 3.1-guest-hour search seed ran at the same wall time
+per guest second and about 5% higher peak memory with the checks as without them.
 `bundle-snapshot` runs three members with `--snapshot-count 10` and
 `--snapshot-catchup-entries 10`, so a member that falls behind by a few
 writes is sent a snapshot rather than log entries, and sets

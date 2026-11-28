@@ -21,7 +21,7 @@ if [ "$members" -eq 1 ]; then
   run=""
 fi
 
-exec ${run} /opt/etcd/etcd \
+exec ${run} /usr/bin/env ETCD_VERIFY=all /opt/etcd/etcd \
   --name "${name}" \
   --data-dir "/tmp/etcd/${name}" \
   --listen-client-urls "http://${address}:2379" \
