@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use crate::disk::DiskMode;
+use crate::disk::{CloseSync, DiskMode};
 use crate::evidence::CheckEvidence;
 use crate::reconcile::{ActiveWindows, EventKillWindow, EventPark, Standing};
 use crate::regs::RegisterSnapshot;
@@ -8,21 +8,39 @@ use crate::regs::RegisterSnapshot;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Kill(u16),
-    PowerLoss { node: u16, choice: u64, kill: bool },
-    SetDiskMode { node: u16, mode: DiskMode },
-    DiskCorrupt { node: u16, choice: u64, kill: bool },
+    PowerLoss {
+        node: u16,
+        choice: u64,
+        kill: bool,
+    },
+    SetDiskMode {
+        node: u16,
+        mode: DiskMode,
+        close: CloseSync,
+    },
+    DiskCorrupt {
+        node: u16,
+        choice: u64,
+        kill: bool,
+    },
     Stop(u16),
     Cont(u16),
     ContParked(u16, EventPark),
     ClearParked(u16),
-    Start { node: u16, after_fault: bool },
+    Start {
+        node: u16,
+        after_fault: bool,
+    },
     RunHook(u32),
     HealCuts,
     ArmEventKill(u16, u8, u64),
     DisarmEventKill(u16),
     ArmEventPark(u16, EventPark),
     DisarmEventPark(u16),
-    SetClock { node: u16, offset_nanos: i64 },
+    SetClock {
+        node: u16,
+        offset_nanos: i64,
+    },
 }
 
 impl Action {
@@ -33,7 +51,7 @@ impl Action {
             Action::PowerLoss { node, choice, .. } => {
                 format!("power loss node {node} choice {choice:#x}")
             }
-            Action::SetDiskMode { node, mode } => {
+            Action::SetDiskMode { node, mode, .. } => {
                 format!("disk node {node} {}", mode.describe())
             }
             Action::DiskCorrupt { node, choice, .. } => {
@@ -74,8 +92,17 @@ fn park_text(park: EventPark) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RemountCheck {
     pub node: u16,
-    pub closing: bool,
+    pub closing: Option<CloseSync>,
     pub starting: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+enum ExitExcuse {
+    #[default]
+    None,
+    UntilReady,
+    Window,
+    Always,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -119,6 +146,8 @@ struct NodeState {
     event_kill_death: bool,
     restart_after_fault: bool,
     disk_faulted: bool,
+    close_sync: CloseSync,
+    exit_excuse: ExitExcuse,
     published_park: Option<EventPark>,
 }
 
@@ -132,6 +161,7 @@ pub struct ProcessSupervisor {
     event_kill_fired: Vec<EventKillWindow>,
     natural_deaths: Vec<u16>,
     recovery_pending: bool,
+    workload_ready: bool,
     clocks: Vec<i64>,
     start_clocks: Vec<Vec<i64>>,
     disturbed_until: Option<u64>,
@@ -154,6 +184,8 @@ impl ProcessSupervisor {
                     event_kill_death: false,
                     restart_after_fault: false,
                     disk_faulted: false,
+                    close_sync: CloseSync::IgnoreErrors,
+                    exit_excuse: ExitExcuse::None,
                     published_park: None,
                 };
                 node_count
@@ -165,6 +197,7 @@ impl ProcessSupervisor {
             event_kill_fired: Vec::new(),
             natural_deaths: Vec::new(),
             recovery_pending: false,
+            workload_ready: true,
             clocks: vec![0; node_count],
             start_clocks: vec![Vec::new(); node_count],
             disturbed_until: None,
@@ -190,6 +223,10 @@ impl ProcessSupervisor {
 
     pub fn note_recovery_pending(&mut self, pending: bool) {
         self.recovery_pending = pending;
+    }
+
+    pub fn note_workload_ready(&mut self, ready: bool) {
+        self.workload_ready = ready;
     }
 
     #[must_use]
@@ -219,6 +256,13 @@ impl ProcessSupervisor {
 
     fn tick_steps(&mut self, steps: &[ActiveWindows], deaths: &[u16]) -> Vec<Action> {
         self.counters.ticks += 1;
+        if self.workload_ready {
+            for state in &mut self.nodes {
+                if state.exit_excuse == ExitExcuse::UntilReady {
+                    state.exit_excuse = ExitExcuse::None;
+                }
+            }
+        }
         for &node in deaths {
             let natural = {
                 let Some(state) = self.nodes.get_mut(usize::from(node)) else {
@@ -229,9 +273,9 @@ impl ProcessSupervisor {
                 if !state.alive {
                     continue;
                 }
-                let natural = !state.expected_down && !event_kill_death && !state.disk_faulted;
-                state.restart_after_fault =
-                    state.expected_down || event_kill_death || state.disk_faulted;
+                let excused = state.exit_excuse != ExitExcuse::None;
+                let natural = !state.expected_down && !event_kill_death && !excused;
+                state.restart_after_fault = state.expected_down || event_kill_death || excused;
                 state.alive = false;
                 state.paused = false;
                 natural
@@ -303,13 +347,33 @@ impl ProcessSupervisor {
                 }
                 state.expected_down = true;
                 state.disk_faulted = true;
+                state.exit_excuse = ExitExcuse::Always;
             }
             if now.disk_mode() != was.disk_mode() {
+                let mode = now.disk_mode();
+                match mode {
+                    DiskMode::Normal => {}
+                    DiskMode::FailOnce(_) => {
+                        state.exit_excuse = state.exit_excuse.max(ExitExcuse::Window);
+                    }
+                    DiskMode::Error | DiskMode::Stall { .. } => {
+                        state.close_sync = CloseSync::ReportErrors;
+                        state.exit_excuse = ExitExcuse::Always;
+                    }
+                }
+                if !matches!(mode, DiskMode::FailOnce(_)) && state.exit_excuse == ExitExcuse::Window
+                {
+                    state.exit_excuse = ExitExcuse::UntilReady;
+                }
                 actions.push(Action::SetDiskMode {
                     node,
-                    mode: now.disk_mode(),
+                    mode,
+                    close: state.close_sync,
                 });
-                state.disk_faulted |= now.disk_mode() != DiskMode::Normal;
+                if mode == DiskMode::Normal {
+                    state.close_sync = CloseSync::IgnoreErrors;
+                }
+                state.disk_faulted |= mode != DiskMode::Normal;
             }
             if now.pause && !was.pause && state.alive && !state.paused {
                 actions.push(Action::Stop(node));
@@ -463,9 +527,10 @@ impl ProcessSupervisor {
             Action::SetDiskMode {
                 node,
                 mode: DiskMode::Normal,
+                close,
             } => Some(RemountCheck {
                 node,
-                closing: true,
+                closing: Some(close),
                 starting: actions[index + 1..]
                     .iter()
                     .any(|later| matches!(later, Action::Start { node: started, .. } if *started == node)),
@@ -474,7 +539,11 @@ impl ProcessSupervisor {
                 if self.disk_faulted(node)
                     && !matches!(
                         actions[..index].iter().rev().find_map(|earlier| match earlier {
-                            Action::SetDiskMode { node: changed, mode } if *changed == node => {
+                            Action::SetDiskMode {
+                                node: changed,
+                                mode,
+                                ..
+                            } if *changed == node => {
                                 Some(*mode)
                             }
                             _ => None,
@@ -484,7 +553,7 @@ impl ProcessSupervisor {
             {
                 Some(RemountCheck {
                     node,
-                    closing: false,
+                    closing: None,
                     starting: true,
                 })
             }
@@ -664,6 +733,13 @@ impl ProcessSupervisor {
         self.nodes
             .get(usize::from(node))
             .is_some_and(|state| state.disk_faulted)
+    }
+
+    #[must_use]
+    pub fn exit_excused(&self, node: u16) -> bool {
+        self.nodes
+            .get(usize::from(node))
+            .is_some_and(|state| state.exit_excuse != ExitExcuse::None)
     }
 
     #[must_use]
@@ -1148,7 +1224,8 @@ mod tests {
             sup.tick(&error, &[]),
             [Action::SetDiskMode {
                 node: 0,
-                mode: DiskMode::Error
+                mode: DiskMode::Error,
+                close: CloseSync::ReportErrors,
             }]
         );
         assert!(sup.disk_faulted(0));
@@ -1162,18 +1239,128 @@ mod tests {
             sup.tick(&stall, &[]),
             [Action::SetDiskMode {
                 node: 0,
-                mode: DiskMode::Stall { hold_nanos: 70 }
+                mode: DiskMode::Stall { hold_nanos: 70 },
+                close: CloseSync::ReportErrors,
             }]
         );
         assert_eq!(
             sup.tick(&ActiveWindows::new(), &[]),
             [Action::SetDiskMode {
                 node: 0,
-                mode: DiskMode::Normal
+                mode: DiskMode::Normal,
+                close: CloseSync::ReportErrors,
             }]
         );
         assert_eq!(sup.alive_bitmap(), 1);
         assert_eq!(sup.counters().restarts, 0);
+    }
+
+    #[test]
+    fn a_fail_once_window_closes_without_sync_errors_and_excuses_exits_until_ready() {
+        let mut sup = Supervisor::new(1);
+        let failure = process_proto::DiskFailure::from_choice(0);
+        let window = active(&[(0, ProcessAction::DiskFailOnce { choice: 0 })]);
+        assert_eq!(
+            sup.tick(&window, &[]),
+            [Action::SetDiskMode {
+                node: 0,
+                mode: DiskMode::FailOnce(failure),
+                close: CloseSync::IgnoreErrors,
+            }]
+        );
+        assert!(sup.exit_excused(0));
+        assert_eq!(sup.tick(&window, &[0]), []);
+        assert!(sup.take_natural_deaths().is_empty());
+        let close = sup.tick(&ActiveWindows::new(), &[]);
+        assert_eq!(
+            close,
+            [
+                Action::SetDiskMode {
+                    node: 0,
+                    mode: DiskMode::Normal,
+                    close: CloseSync::IgnoreErrors,
+                },
+                Action::Start {
+                    node: 0,
+                    after_fault: true
+                }
+            ]
+        );
+        assert_eq!(
+            sup.remount_check(&close, 0),
+            Some(RemountCheck {
+                node: 0,
+                closing: Some(CloseSync::IgnoreErrors),
+                starting: true
+            })
+        );
+        sup.note_workload_ready(false);
+        assert_eq!(
+            sup.tick(&ActiveWindows::new(), &[0]),
+            [Action::Start {
+                node: 0,
+                after_fault: true
+            }]
+        );
+        assert!(sup.take_natural_deaths().is_empty());
+        assert!(sup.exit_excused(0));
+        sup.note_workload_ready(true);
+        assert_eq!(
+            sup.tick(&ActiveWindows::new(), &[0]),
+            [Action::Start {
+                node: 0,
+                after_fault: false
+            }]
+        );
+        assert!(!sup.exit_excused(0));
+        assert!(sup.disk_faulted(0));
+        assert_eq!(sup.take_natural_deaths(), [0]);
+        assert_eq!(sup.counters().unexpected_deaths, 1);
+    }
+
+    #[test]
+    fn a_stall_beside_a_fail_once_window_keeps_the_strict_close_and_the_lasting_excuse() {
+        let mut sup = Supervisor::new(1);
+        let failure = process_proto::DiskFailure::from_choice(0);
+        let fail_once = (0, ProcessAction::DiskFailOnce { choice: 0 });
+        let stall = (0, ProcessAction::DiskStall { hold_nanos: 70 });
+        sup.tick(&active(&[stall]), &[]);
+        assert_eq!(
+            sup.tick(&active(&[stall, fail_once]), &[]),
+            [Action::SetDiskMode {
+                node: 0,
+                mode: DiskMode::FailOnce(failure),
+                close: CloseSync::ReportErrors,
+            }]
+        );
+        let close = sup.tick(&ActiveWindows::new(), &[]);
+        assert_eq!(
+            sup.remount_check(&close, 0).map(|check| check.closing),
+            Some(Some(CloseSync::ReportErrors))
+        );
+        sup.note_workload_ready(true);
+        sup.tick(&ActiveWindows::new(), &[0]);
+        assert!(sup.exit_excused(0));
+        assert!(sup.take_natural_deaths().is_empty());
+        let mut later = Supervisor::new(1);
+        later.tick(&active(&[fail_once]), &[]);
+        assert_eq!(
+            later.tick(&ActiveWindows::new(), &[])[0],
+            Action::SetDiskMode {
+                node: 0,
+                mode: DiskMode::Normal,
+                close: CloseSync::IgnoreErrors,
+            }
+        );
+        later.tick(&active(&[stall]), &[]);
+        assert_eq!(
+            later.tick(&ActiveWindows::new(), &[])[0],
+            Action::SetDiskMode {
+                node: 0,
+                mode: DiskMode::Normal,
+                close: CloseSync::ReportErrors,
+            }
+        );
     }
 
     #[test]
@@ -1190,7 +1377,8 @@ mod tests {
             [
                 Action::SetDiskMode {
                     node: 0,
-                    mode: DiskMode::Normal
+                    mode: DiskMode::Normal,
+                    close: CloseSync::ReportErrors,
                 },
                 Action::Start {
                     node: 0,
@@ -1249,7 +1437,8 @@ mod tests {
             [
                 Action::SetDiskMode {
                     node: 0,
-                    mode: DiskMode::Normal
+                    mode: DiskMode::Normal,
+                    close: CloseSync::ReportErrors,
                 },
                 Action::Start {
                     node: 0,
@@ -1271,11 +1460,13 @@ mod tests {
             [
                 Action::SetDiskMode {
                     node: 0,
-                    mode: DiskMode::Error
+                    mode: DiskMode::Error,
+                    close: CloseSync::ReportErrors,
                 },
                 Action::SetDiskMode {
                     node: 0,
-                    mode: DiskMode::Normal
+                    mode: DiskMode::Normal,
+                    close: CloseSync::ReportErrors,
                 }
             ]
         );
@@ -1284,7 +1475,7 @@ mod tests {
             sup.remount_check(&actions, 1),
             Some(RemountCheck {
                 node: 0,
-                closing: true,
+                closing: Some(CloseSync::ReportErrors),
                 starting: false
             })
         );
@@ -1301,7 +1492,7 @@ mod tests {
             sup.remount_check(&actions, 0),
             Some(RemountCheck {
                 node: 0,
-                closing: true,
+                closing: Some(CloseSync::ReportErrors),
                 starting: true
             })
         );
@@ -1321,13 +1512,14 @@ mod tests {
         let close = Action::SetDiskMode {
             node: 0,
             mode: DiskMode::Normal,
+            close: CloseSync::ReportErrors,
         };
         let actions = [start, close];
         assert_eq!(
             sup.remount_check(&actions, 0),
             Some(RemountCheck {
                 node: 0,
-                closing: false,
+                closing: None,
                 starting: true
             })
         );
@@ -1335,7 +1527,7 @@ mod tests {
             sup.remount_check(&actions, 1),
             Some(RemountCheck {
                 node: 0,
-                closing: true,
+                closing: Some(CloseSync::ReportErrors),
                 starting: false
             })
         );
@@ -1348,10 +1540,12 @@ mod tests {
             Action::SetDiskMode {
                 node: 0,
                 mode: DiskMode::Normal,
+                close: CloseSync::ReportErrors,
             },
             Action::SetDiskMode {
                 node: 0,
                 mode: DiskMode::Error,
+                close: CloseSync::ReportErrors,
             },
             Action::Start {
                 node: 0,
@@ -1409,7 +1603,8 @@ mod tests {
             sup.tick(&ActiveWindows::new(), &[]),
             [Action::SetDiskMode {
                 node: 0,
-                mode: DiskMode::Normal
+                mode: DiskMode::Normal,
+                close: CloseSync::ReportErrors,
             }]
         );
         sup.note_killed_for_remount(0);
@@ -2319,7 +2514,8 @@ mod tests {
                 node: 2,
                 mode: DiskMode::Stall {
                     hold_nanos: 120_000_000
-                }
+                },
+                close: CloseSync::ReportErrors,
             }
             .describe(),
             "disk node 2 stalls every request for 120 ms"
@@ -2327,7 +2523,8 @@ mod tests {
         assert_eq!(
             Action::SetDiskMode {
                 node: 2,
-                mode: DiskMode::Error
+                mode: DiskMode::Error,
+                close: CloseSync::ReportErrors,
             }
             .describe(),
             "disk node 2 fails every request"
@@ -2335,7 +2532,8 @@ mod tests {
         assert_eq!(
             Action::SetDiskMode {
                 node: 2,
-                mode: DiskMode::Normal
+                mode: DiskMode::Normal,
+                close: CloseSync::ReportErrors,
             }
             .describe(),
             "disk node 2 serves requests"

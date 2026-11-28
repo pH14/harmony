@@ -2,6 +2,8 @@
 
 use std::io;
 
+use process_proto::{DiskFailure, DiskRequestClass};
+
 pub const SECTOR_BYTES: usize = 512;
 pub const MIN_DISK_BYTES: u64 = 16 << 20;
 pub const MAX_DISK_BYTES: u64 = RAM_DEVICE_BYTES;
@@ -30,9 +32,17 @@ pub enum DiskMode {
     #[default]
     Normal,
     Error,
+    FailOnce(DiskFailure),
     Stall {
         hold_nanos: u64,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CloseSync {
+    #[default]
+    IgnoreErrors,
+    ReportErrors,
 }
 
 impl DiskMode {
@@ -41,6 +51,10 @@ impl DiskMode {
         match self {
             Self::Normal => ("linear", format!("{device} 0")),
             Self::Error => ("error", String::new()),
+            Self::FailOnce(failure) => (
+                "harmony-once",
+                format!("{device} 0 {} {}", failure.class.name(), failure.skip),
+            ),
             Self::Stall { hold_nanos } => {
                 ("delay", format!("{device} 0 {}", stall_millis(hold_nanos)))
             }
@@ -52,9 +66,108 @@ impl DiskMode {
         match self {
             Self::Normal => "serves requests".to_owned(),
             Self::Error => "fails every request".to_owned(),
+            Self::FailOnce(failure) => format!(
+                "fails the {} {}",
+                ordinal(failure.skip + 1),
+                class_text(failure.class)
+            ),
             Self::Stall { hold_nanos } => {
                 format!("stalls every request for {} ms", stall_millis(hold_nanos))
             }
+        }
+    }
+}
+
+fn class_text(class: DiskRequestClass) -> &'static str {
+    match class {
+        DiskRequestClass::Write => "plain write",
+        DiskRequestClass::Flush => "flush",
+    }
+}
+
+fn class_plural(class: DiskRequestClass) -> &'static str {
+    match class {
+        DiskRequestClass::Write => "plain writes",
+        DiskRequestClass::Flush => "flushes",
+    }
+}
+
+fn ordinal(value: u64) -> String {
+    let suffix = match (value % 10, value % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{value}{suffix}")
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FailedRequest {
+    pub ordinal: u64,
+    pub operation: String,
+    pub sector: u64,
+    pub sectors: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FailOnceStatus {
+    pub requests: u64,
+    pub matched: u64,
+    pub failed: Option<FailedRequest>,
+}
+
+impl FailOnceStatus {
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split(' ');
+        let mut number = || words.next()?.parse::<u64>().ok();
+        let requests = number()?;
+        let matched = number()?;
+        let ordinal = number()?;
+        let failed = if ordinal == 0 {
+            None
+        } else {
+            let operation = words.next()?.to_owned();
+            let sector = words.next()?.parse().ok()?;
+            let sectors = words.next()?.parse().ok()?;
+            Some(FailedRequest {
+                ordinal,
+                operation,
+                sector,
+                sectors,
+            })
+        };
+        words.next().is_none().then_some(Self {
+            requests,
+            matched,
+            failed,
+        })
+    }
+
+    #[must_use]
+    pub fn describe(&self, failure: DiskFailure) -> String {
+        let class = class_text(failure.class);
+        let seen = format!(
+            "{} requests in the window, {} of them {}",
+            self.requests,
+            self.matched,
+            class_plural(failure.class)
+        );
+        match &self.failed {
+            Some(request) => format!(
+                "failed request {}, the {} {class}: {} sector {} for {} sectors; {seen}",
+                request.ordinal,
+                ordinal(failure.skip + 1),
+                request.operation,
+                request.sector,
+                request.sectors
+            ),
+            None => format!(
+                "failed no request, since the {} {class} never came; {seen}",
+                ordinal(failure.skip + 1)
+            ),
         }
     }
 }
@@ -1270,6 +1383,71 @@ mod tests {
                 ("delay", format!("253:4 0 {millis}"))
             );
         }
+        let write = DiskMode::FailOnce(DiskFailure::from_choice(0));
+        assert_eq!(
+            write.table("253:4"),
+            ("harmony-once", "253:4 0 write 0".to_owned())
+        );
+        assert_eq!(write.describe(), "fails the 1st plain write");
+        let flush = DiskMode::FailOnce(DiskFailure::from_choice(DiskFailure::FLUSH_BIT | 0x2a));
+        assert_eq!(
+            flush.table("253:4"),
+            ("harmony-once", "253:4 0 flush 0".to_owned())
+        );
+        let later = DiskMode::FailOnce(DiskFailure::from_choice((3 << 60) | 2));
+        assert_eq!(
+            later.table("253:4"),
+            ("harmony-once", "253:4 0 write 9".to_owned())
+        );
+        assert_eq!(later.describe(), "fails the 10th plain write");
+    }
+
+    #[test]
+    fn a_fail_once_status_line_names_the_failed_request() {
+        let write = DiskFailure::from_choice(0);
+        let fired = FailOnceStatus::parse("12 3 5 WRITE 2048 8").unwrap();
+        assert_eq!(
+            fired.failed,
+            Some(FailedRequest {
+                ordinal: 5,
+                operation: "WRITE".to_owned(),
+                sector: 2048,
+                sectors: 8,
+            })
+        );
+        assert_eq!(
+            fired.describe(write),
+            "failed request 5, the 1st plain write: WRITE sector 2048 for 8 sectors; \
+             12 requests in the window, 3 of them plain writes"
+        );
+        let flush = DiskFailure::from_choice(DiskFailure::FLUSH_BIT | (1 << 60));
+        let quiet = FailOnceStatus::parse("4 1 0").unwrap();
+        assert_eq!(quiet.failed, None);
+        assert_eq!(
+            quiet.describe(flush),
+            "failed no request, since the 2nd flush never came; \
+             4 requests in the window, 1 of them flushes"
+        );
+        assert_eq!(
+            FailOnceStatus::parse("9 2 7 WRITE|PREFLUSH|FUA 0 0")
+                .unwrap()
+                .failed
+                .map(|request| request.operation),
+            Some("WRITE|PREFLUSH|FUA".to_owned())
+        );
+        for malformed in [
+            "",
+            "1 2",
+            "1 2 3",
+            "1 2 0 WRITE",
+            "1 2 3 WRITE 4 5 6",
+            "x 2 0",
+        ] {
+            assert_eq!(FailOnceStatus::parse(malformed), None, "{malformed}");
+        }
+        assert_eq!(ordinal(11), "11th");
+        assert_eq!(ordinal(22), "22nd");
+        assert_eq!(ordinal(103), "103rd");
     }
 
     #[test]

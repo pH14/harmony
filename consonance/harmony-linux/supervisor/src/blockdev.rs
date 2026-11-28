@@ -13,8 +13,8 @@ use rustix::mount::{MountFlags, MountPropagationFlags, UnmountFlags};
 
 use crate::bundle::DiskSpec;
 use crate::disk::{
-    self, DRAIN_MARK, DiskMode, FORMAT_MARK, Flip, Folded, LogEntry, LogError, Memory, Plan,
-    RAM_DEVICE_BYTES, RAM_DEVICES_PER_DISK, SECTOR_BYTES, Sectors, dm,
+    self, CloseSync, DRAIN_MARK, DiskMode, FORMAT_MARK, FailOnceStatus, Flip, Folded, LogEntry,
+    LogError, Memory, Plan, RAM_DEVICE_BYTES, RAM_DEVICES_PER_DISK, SECTOR_BYTES, Sectors, dm,
 };
 
 const RAM_MAJOR: u32 = 1;
@@ -728,14 +728,31 @@ impl Disks {
         Ok(Some(Corruption { flip, unmountable }))
     }
 
-    pub fn failed(&mut self, node: u16, sync: bool) -> Result<bool, String> {
+    pub fn failed(&mut self, node: u16, sync: Option<CloseSync>) -> Result<bool, String> {
         let Some((_, disk)) = self.find(node) else {
             return Ok(false);
         };
-        if sync && disk.sync_failed()? {
-            return Ok(true);
+        match sync {
+            Some(CloseSync::ReportErrors) if disk.sync_failed()? => return Ok(true),
+            Some(CloseSync::IgnoreErrors) => {
+                let _ = disk.sync();
+            }
+            Some(CloseSync::ReportErrors) | None => {}
         }
         disk.read_only()
+    }
+
+    pub fn fail_once_status(&mut self, node: u16) -> Result<Option<String>, String> {
+        let Some((mapper, disk)) = self.find(node) else {
+            return Ok(None);
+        };
+        let DiskMode::FailOnce(failure) = disk.mode else {
+            return Ok(None);
+        };
+        let line = mapper.status(&disk.name())?;
+        let status = FailOnceStatus::parse(&line)
+            .ok_or_else(|| format!("{}: harmony-once status {line:?}", disk.name()))?;
+        Ok(Some(status.describe(failure)))
     }
 
     pub fn remount(&mut self, node: u16) -> Result<Option<Plan>, String> {

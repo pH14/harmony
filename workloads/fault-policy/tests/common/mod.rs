@@ -60,6 +60,7 @@ pub fn arb_proc_fault() -> impl Strategy<Value = Fault> {
         Just(Fault::ProcDiskError),
         (1_u64..).prop_map(|hold| Fault::ProcDiskStall(Span(hold))),
         any::<u64>().prop_map(|choice| Fault::ProcDiskCorrupt { choice }),
+        any::<u64>().prop_map(|choice| Fault::ProcDiskFailOnce { choice }),
         (
             any::<i64>(),
             fault_policy::CLOCK_RATE_STOPPED_PPM..=i32::MAX,

@@ -1327,6 +1327,7 @@ mod runtime {
                 supervisor,
             )?;
             supervisor.note_recovery_pending(runtime.recovery.is_fault_pending());
+            supervisor.note_workload_ready(!runtime.recovery.is_pending());
             let actions = supervisor.poll(&standing, &deaths);
             report_node_exits(
                 supervisor,
@@ -1338,11 +1339,11 @@ mod runtime {
             for (index, &action) in actions.iter().enumerate() {
                 log(tick, &action.describe());
                 let check = supervisor.remount_check(&actions, index);
-                if let Some(check) = check.filter(|check| !check.closing) {
+                if let Some(check) = check.filter(|check| check.closing.is_none()) {
                     remount_read_only_disk(check, nodes, supervisor, &mut runtime, tick)?;
                 }
                 apply(action, spec, bundle, nodes, supervisor, &mut runtime, tick)?;
-                if let Some(check) = check.filter(|check| check.closing) {
+                if let Some(check) = check.filter(|check| check.closing.is_some()) {
                     remount_read_only_disk(check, nodes, supervisor, &mut runtime, tick)?;
                 }
             }
@@ -1556,7 +1557,7 @@ mod runtime {
             let Some(exit) = status.as_ref().and_then(process::unexpected_exit) else {
                 continue;
             };
-            if supervisor.disk_faulted(*node) {
+            if supervisor.exit_excused(*node) {
                 continue;
             }
             if !recovery_pending {
@@ -1686,7 +1687,10 @@ mod runtime {
                 }
                 supervisor.note_process_transition();
             }
-            Action::SetDiskMode { node, mode } => {
+            Action::SetDiskMode { node, mode, .. } => {
+                if let Some(status) = runtime.disks.fail_once_status(node)? {
+                    log(tick, &format!("node {node} fail-once disk {status}"));
+                }
                 if runtime.disks.set_mode(node, mode)? {
                     supervisor.note_process_transition();
                 }
@@ -2328,6 +2332,28 @@ mod runtime {
             assert_eq!(
                 node_exit_violations(&mut supervisor, &exits, false),
                 [(1, "exit status 1".to_owned())]
+            );
+            assert_eq!(supervisor.counters().unexpected_deaths, 1);
+        }
+
+        #[test]
+        fn a_node_exit_after_a_fail_once_window_is_excused_only_until_the_workload_is_ready() {
+            let mut supervisor = Supervisor::new(1);
+            let mut window = ActiveWindows::new();
+            window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
+            supervisor.tick(&window, &[]);
+            supervisor.tick(&window, &[0]);
+            let exits = [(0, Some(ExitStatus::from_raw(1 << 8)))];
+            assert!(node_exit_violations(&mut supervisor, &exits, false).is_empty());
+            supervisor.tick(&ActiveWindows::new(), &[]);
+            supervisor.note_workload_ready(false);
+            supervisor.tick(&ActiveWindows::new(), &[0]);
+            assert!(node_exit_violations(&mut supervisor, &exits, false).is_empty());
+            supervisor.note_workload_ready(true);
+            supervisor.tick(&ActiveWindows::new(), &[0]);
+            assert_eq!(
+                node_exit_violations(&mut supervisor, &exits, false),
+                [(0, "exit status 1".to_owned())]
             );
             assert_eq!(supervisor.counters().unexpected_deaths, 1);
         }
