@@ -515,10 +515,14 @@ mod tests {
             ))?;
             Config::from_shared(&shared)
         };
-        let config = shared("[\"disk_corrupt\", \"kill_all\"]").unwrap();
+        let config = shared("[\"disk_corrupt\", \"disk_fail_once\", \"kill_all\"]").unwrap();
         assert_eq!(
             config.exclude_faults,
-            [FaultKind::DiskCorrupt, FaultKind::KillAll]
+            [
+                FaultKind::DiskCorrupt,
+                FaultKind::DiskFailOnce,
+                FaultKind::KillAll
+            ]
         );
         assert_eq!(
             Config::from_shared(&config.shared().unwrap())

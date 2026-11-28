@@ -88,6 +88,7 @@ pub enum FaultOperation {
         #[serde(default, with = "park_target_serde")]
         target: Option<ParkTarget>,
     },
+    DiskFailOnce(u16, NonZeroU16),
 }
 
 impl FaultOperation {
@@ -101,6 +102,7 @@ impl FaultOperation {
             | Self::DiskError(node, _)
             | Self::DiskStall(node, _)
             | Self::DiskCorrupt(node, _)
+            | Self::DiskFailOnce(node, _)
             | Self::Clock { node, .. }
             | Self::PauseParked { node, .. } => Some(node),
             Self::Wait(_)
@@ -126,9 +128,10 @@ impl FaultOperation {
             | Self::PauseParked { .. }
             | Self::Restart(..)
             | Self::Clock { .. } => (0..vocabulary.nodes()).collect(),
-            Self::PowerLoss(..) | Self::DiskError(..) | Self::DiskStall(..) => {
-                vocabulary.disks().to_vec()
-            }
+            Self::PowerLoss(..)
+            | Self::DiskError(..)
+            | Self::DiskStall(..)
+            | Self::DiskFailOnce(..) => vocabulary.disks().to_vec(),
             Self::DiskCorrupt(..) => vocabulary.checksummed().to_vec(),
             Self::Wait(_)
             | Self::KillAll(_)
@@ -164,6 +167,7 @@ impl FaultOperation {
             Self::DiskError(_, ticks) => Self::DiskError(node, ticks),
             Self::DiskStall(_, ticks) => Self::DiskStall(node, ticks),
             Self::DiskCorrupt(_, ticks) => Self::DiskCorrupt(node, ticks),
+            Self::DiskFailOnce(_, ticks) => Self::DiskFailOnce(node, ticks),
             Self::Clock {
                 offset_ms,
                 rate_ppm,
@@ -198,6 +202,7 @@ impl FaultOperation {
             | Self::DiskError(_, ticks)
             | Self::DiskStall(_, ticks)
             | Self::DiskCorrupt(_, ticks)
+            | Self::DiskFailOnce(_, ticks)
             | Self::EventKill { ticks, .. }
             | Self::EventPark { ticks, .. }
             | Self::PauseParked { ticks, .. }
@@ -221,6 +226,7 @@ impl FaultOperation {
             Self::DiskError(node, _) => Self::DiskError(node, ticks),
             Self::DiskStall(node, _) => Self::DiskStall(node, ticks),
             Self::DiskCorrupt(node, _) => Self::DiskCorrupt(node, ticks),
+            Self::DiskFailOnce(node, _) => Self::DiskFailOnce(node, ticks),
             Self::EventKill { node, rarity, .. } => Self::EventKill {
                 node,
                 rarity,
@@ -402,6 +408,11 @@ impl FaultOperation {
             }
             Self::EndFaults(ticks) => {
                 put(&[15]);
+                put(&ticks.get().to_le_bytes());
+            }
+            Self::DiskFailOnce(node, ticks) => {
+                put(&[17]);
+                put(&node.to_le_bytes());
                 put(&ticks.get().to_le_bytes());
             }
             Self::PauseParked {
@@ -845,6 +856,17 @@ fn action_delta(action: FaultAction, window: (u64, u64), hold_hooks: bool) -> Ac
                     },
                 ),
                 (start, restart_end(start, horizon)),
+            )],
+        },
+        FaultOperation::DiskFailOnce(node, _) => ActionDelta {
+            standing: vec![standing(
+                process_target(
+                    node,
+                    &Fault::ProcDiskFailOnce {
+                        choice: action.choice,
+                    },
+                ),
+                (start, end),
             )],
         },
         FaultOperation::Pause(node, _) => ActionDelta {
@@ -2504,6 +2526,11 @@ mod tests {
                 Fault::ProcDiskCorrupt { choice: 77 },
                 window.0 + horizon / RESTART_DOWN_DIVISOR,
             ),
+            (
+                FaultOperation::DiskFailOnce(1, ticks(50)),
+                Fault::ProcDiskFailOnce { choice: 77 },
+                window.1,
+            ),
         ] {
             let action = FaultAction::from(operation).with_choice(77);
             let standing = WINDOWS
@@ -2520,6 +2547,7 @@ mod tests {
             FaultOperation::DiskError(0, ticks(50)),
             FaultOperation::DiskStall(0, ticks(50)),
             FaultOperation::DiskCorrupt(0, ticks(50)),
+            FaultOperation::DiskFailOnce(0, ticks(50)),
             FaultOperation::PowerLoss(0, ticks(50)),
             FaultOperation::Restart(0, ticks(50)),
         ]

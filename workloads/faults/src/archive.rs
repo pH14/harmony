@@ -168,6 +168,7 @@ pub fn sample_profiled_action(
             12,
             !vocabulary.checksummed().is_empty(),
         ),
+        (FaultKind::DiskFailOnce, 15, disks),
         (FaultKind::PowerLossAll, 9, disks && several),
         (FaultKind::Clock, 13, vocabulary.clock_faults()),
         (
@@ -233,6 +234,7 @@ pub fn sample_profiled_action(
         10 => FaultOperation::DiskError(disk(rand)?, ticks),
         11 => FaultOperation::DiskStall(disk(rand)?, ticks),
         12 => FaultOperation::DiskCorrupt(checksummed(rand)?, ticks),
+        15 => FaultOperation::DiskFailOnce(disk(rand)?, ticks),
         13 => {
             let (offset_ms, rate_ppm) = clock_shift(rand)?;
             FaultOperation::Clock {
@@ -631,6 +633,7 @@ mod tests {
             FaultOperation::ClockAll { .. } => 14,
             FaultOperation::EndFaults(_) => 15,
             FaultOperation::PauseParked { .. } => 16,
+            FaultOperation::DiskFailOnce(..) => 17,
         };
         for _ in 0..2_000 {
             let action =
@@ -643,7 +646,8 @@ mod tests {
                 | FaultOperation::PowerLossAll(_) => {}
                 FaultOperation::PowerLoss(node, _)
                 | FaultOperation::DiskError(node, _)
-                | FaultOperation::DiskStall(node, _) => {
+                | FaultOperation::DiskStall(node, _)
+                | FaultOperation::DiskFailOnce(node, _) => {
                     assert!(vocabulary.disks().contains(&node));
                 }
                 FaultOperation::DiskCorrupt(node, _) => {
@@ -897,6 +901,7 @@ mod tests {
             FaultOperation::DiskError(node, _) => Some((1, node)),
             FaultOperation::DiskStall(node, _) => Some((2, node)),
             FaultOperation::DiskCorrupt(node, _) => Some((3, node)),
+            FaultOperation::DiskFailOnce(node, _) => Some((4, node)),
             _ => None,
         };
         let none = draws(3, Vec::new());
@@ -906,7 +911,7 @@ mod tests {
         let drawn = some.iter().filter_map(disk_node).collect::<BTreeSet<_>>();
         assert_eq!(
             drawn,
-            (0..4)
+            (0..5)
                 .flat_map(|kind| [(kind, 1), (kind, 2)])
                 .collect::<BTreeSet<_>>()
         );
@@ -955,6 +960,7 @@ mod tests {
             |operation: &FaultOperation| matches!(operation, FaultOperation::DiskError(..)),
             |operation: &FaultOperation| matches!(operation, FaultOperation::DiskStall(..)),
             |operation: &FaultOperation| matches!(operation, FaultOperation::PowerLoss(..)),
+            |operation: &FaultOperation| matches!(operation, FaultOperation::DiskFailOnce(..)),
         ] {
             assert!(plain.iter().any(wanted));
         }
@@ -986,6 +992,7 @@ mod tests {
             FaultOperation::DiskError(..) => Some(FaultKind::DiskError),
             FaultOperation::DiskStall(..) => Some(FaultKind::DiskStall),
             FaultOperation::DiskCorrupt(..) => Some(FaultKind::DiskCorrupt),
+            FaultOperation::DiskFailOnce(..) => Some(FaultKind::DiskFailOnce),
             FaultOperation::EventKill { .. } => Some(FaultKind::EventKill),
             FaultOperation::EventPark { .. } => Some(FaultKind::EventPark),
             FaultOperation::Clock { .. } => Some(FaultKind::Clock),
