@@ -3,8 +3,10 @@
 use super::{config::Explain, investigate, runs::Manifest, shrink, terminal};
 use crate::{adapters::Request, config::Result};
 use faults_workload::{
-    FaultAction, FaultOperation, consonance::FaultTarget, package::ReplaySummary,
-    target::SUPERVISOR_TICK_MICROS,
+    FaultAction, FaultOperation,
+    consonance::FaultTarget,
+    package::ReplaySummary,
+    target::{ROLE_LEAD_TICKS, SUPERVISOR_TICK_MICROS},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -535,6 +537,7 @@ pub fn declared(bundle: &str) -> Explain {
 pub struct Names {
     pub nodes: Vec<String>,
     pub hooks: BTreeMap<u32, String>,
+    pub role: Option<String>,
 }
 
 pub fn names(bundle: &str) -> Names {
@@ -552,6 +555,7 @@ pub fn names(bundle: &str) -> Names {
                     names.hooks.insert(id, fields.collect::<Vec<_>>().join(" "));
                 }
             }
+            Some("role") => names.role = Some(fields.collect::<Vec<_>>().join(" ")),
             _ => {}
         }
     }
@@ -564,6 +568,12 @@ fn seconds(ticks: u64) -> String {
 
 pub fn describe(operation: &FaultOperation, names: &Names) -> String {
     let node = |index: u16| {
+        if index == process_proto::ROLE_NODE {
+            return names.role.as_ref().map_or_else(
+                || "the node the role command names".to_owned(),
+                |command| format!("the node `{command}` names"),
+            );
+        }
         names
             .nodes
             .get(usize::from(index))
@@ -571,6 +581,13 @@ pub fn describe(operation: &FaultOperation, names: &Names) -> String {
             .unwrap_or_else(|| format!("node {index}"))
     };
     let span = |ticks: NonZeroU16| seconds(u64::from(ticks.get()));
+    let lead = |index: u16| {
+        if index == process_proto::ROLE_NODE {
+            format!("after a {} lead, ", seconds(ROLE_LEAD_TICKS))
+        } else {
+            String::new()
+        }
+    };
     match *operation {
         FaultOperation::Wait(ticks) => format!("wait {}", span(ticks)),
         FaultOperation::EndFaults(ticks) => {
@@ -578,7 +595,9 @@ pub fn describe(operation: &FaultOperation, names: &Names) -> String {
         }
         FaultOperation::Kill(index, ticks) => format!("kill {} for {}", node(index), span(ticks)),
         FaultOperation::KillAll(ticks) => format!("kill every node for {}", span(ticks)),
-        FaultOperation::Pause(index, ticks) => format!("pause {} for {}", node(index), span(ticks)),
+        FaultOperation::Pause(index, ticks) => {
+            format!("{}pause {} for {}", lead(index), node(index), span(ticks))
+        }
         FaultOperation::Restart(index, ticks) => format!(
             "restart {} (back after {})",
             node(index),
@@ -602,14 +621,17 @@ pub fn describe(operation: &FaultOperation, names: &Names) -> String {
             hold_us,
             ..
         } => format!("park {} after {edges} edges for {hold_us} us", node(index)),
-        FaultOperation::EventParkFromArm {
+        FaultOperation::PauseParked {
             node: index,
             edges,
             hold_us,
+            ticks,
             ..
         } => format!(
-            "park {} after {edges} edges from now for {hold_us} us",
-            node(index)
+            "{}pause {} for {}, then park it after {edges} edges from the resume for {hold_us} us",
+            lead(index),
+            node(index),
+            span(ticks)
         ),
         FaultOperation::PowerLoss(index, ticks) => format!(
             "cut power to {} for {} (unflushed writes lost)",
@@ -2131,6 +2153,13 @@ mod tests {
             "kill node 7 for 0.01 s"
         );
         assert_eq!(
+            describe(
+                &FaultOperation::Pause(process_proto::ROLE_NODE, ticks(128)),
+                &super::names("node n1 /a\nrole /opt/harmony/rqlite-harness leader\n")
+            ),
+            "after a 1.28 s lead, pause the node `/opt/harmony/rqlite-harness leader` names for 1.28 s"
+        );
+        assert_eq!(
             describe(&FaultOperation::DiskStall(0, ticks(64)), &names),
             "stall n1's disk I/O for 0.64 s"
         );
@@ -2195,14 +2224,14 @@ mod tests {
                 "park n1 after 12 edges for 3500 us",
             ),
             (
-                FaultOperation::EventParkFromArm {
+                FaultOperation::PauseParked {
                     node: 1,
                     edges: 1,
                     hold_us: 3500,
-                    ticks: ticks(1),
+                    ticks: ticks(128),
                     target: None,
                 },
-                "park n2 after 1 edges from now for 3500 us",
+                "pause n2 for 1.28 s, then park it after 1 edges from the resume for 3500 us",
             ),
             (
                 FaultOperation::PowerLoss(1, ticks(200)),
@@ -2394,6 +2423,7 @@ mod tests {
                     ..FaultObservations::default()
                 },
                 console: String::new(),
+                console_dropped: 0,
                 settlement: false,
                 choices: 0,
             })

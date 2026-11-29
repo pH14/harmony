@@ -68,7 +68,9 @@ An action is a button chord or a missile volley, defined in
 Chords come from the shared NES chord draw in the
 [package README](../../README.md#chord-draw): the 36 chords of nine D-pad
 positions and four A/B states, with no tap button, so a chord never presses
-Start or Select and B from a chord always fires the beam. A red door takes
+Start or Select, and B from a chord fires whatever the missile toggle holds:
+the beam, unless a root ended with missiles armed or a volley's disarm presses
+all missed within its limit. A red door takes
 five missiles, and a Select tap left missiles armed for every later B press,
 so random play spent its stock on whatever it faced before it reached a door.
 One draw in 12 is a volley. A volley fires only while something that takes
@@ -92,8 +94,13 @@ toggle at `$010E` reads armed, presses B on every other frame until the
 missile count at cartridge `0x879` has dropped by the count or the room holds
 no missile target any more, then presses Select until the toggle reads off. A
 shot counts only when the count drops, so a shot the game refuses, such as one
-from the morph ball, is not counted. Arming and disarming give up after 8
-frames, since Select flips the toggle within one press. Firing gives up after
+from the morph ball, is not counted. Arming and disarming repeat a three-frame
+cycle of release, Select, release until the toggle changes, and give up after
+12 frames. The leading release lets a volley that follows another volley's
+closing Select register a new press, and the repeat covers presses the game
+misses: in Tourian a one-frame Select fails on some frames and a press one
+frame later succeeds, and the toggle can read the change a frame late, which
+the trailing release waits out. Firing gives up after
 64 frames without a shot: the game refuses a missile while the last one is
 still in flight, and a missile crosses the screen in under 64 frames. With no
 missiles, or outside play, a volley waits 12 frames. A volley plans 12
@@ -128,7 +135,81 @@ Each stage climbs one integer:
   done at 80 energy: a touch in Kraid's hideout costs 20 (`$02` at `$95CF` in
   the Kraid bank), and 80 is four touches. Full energy for the tanks held is
   out of reach at Kraid's door on the recorded route, so the stage asks for a
-  few touches of margin.
+  few touches of margin. It is also done once Kraid is defeated, so a state
+  that beats him on less energy is not sent back to refill. The strategy in `metroid.toml` continues past Kraid,
+  where this plan ends. Its stage after Kraid is done at 120 energy, six
+  touches for the six screens of the hideout shaft at map column 12 that the
+  route out climbs, which needs the energy tank in Kraid's room. A touch in
+  Norfair costs 10 (`$00` at `$95CE`, `$01` at `$95CF`), and the stage before
+  the Ridley elevator is done at 80, one touch for each of the eight screens
+  of the shaft at Norfair column 30. A touch in Ridley's hideout costs 24
+  (`$40` at `$95CE`, `$02` at `$95CF`), and the stages there, before Ridley's
+  door and after Ridley, are done at 96, four touches. There is no energy
+  stage between Ridley's door and the fight, because the rooms there supply
+  no energy to farm. Its routes run from Kraid's door to the Norfair elevator
+  `(22,13)`, from there to the Ridley elevator `(25,24)` and on to Ridley's
+  door `(18,29)`, built from the same tables as the routes below, with the
+  elevators Brinstar `(22,11)` to Norfair `(22,13)` and Norfair `(25,22)` to
+  Ridley's hideout `(25,24)`. A tile is solid below `$80` in Brinstar and below
+  `$70` elsewhere (routine `LD651`), and blast tiles run from that bound to
+  `$9F` in Brinstar and `$97` elsewhere. In the Ridley bank, room pointers 0
+  and 1 point to the same data, so rooms are read through the pointer table
+  rather than the disassembly's room labels. The Ridley stage is done on
+  Ridley's defeat bit at `$687C`. After the fight the strategy walks to the
+  refill rooms before its energy stage: east from Ridley's room `(17,29)`
+  along row 29 to `(30,29)`, down to `(30,30)`, and west along row 30 to
+  `(27,30)`. The rooms on row 29 next to Ridley's room supply a little energy,
+  and a walk east from them can cost nearly all of it, while the enemies in
+  the row-30 rooms from `(24,30)` to `(27,30)` refill to 96. The table of the
+  route out of the hideout lists row 30 first, from `(20,30)` east to
+  `(30,30)`, and then the earlier route from `(18,29)` along row 29 to
+  `(30,29)` and up column 30. Without the row-30 cells every state on row 30
+  shares the tier of `(30,29)`, the last route cell it crossed on the way
+  down. Tested from one refilled state in the refill rooms, three searches
+  climbed past `(30,29)` within 50,000 executions and left the hideout within
+  120,000 each. Three searches without the row-30 cells were still at
+  `(30,27)` or `(30,28)` when they stopped, two at a budget of 1,000,000
+  executions and one at 763,600, and none had left the hideout. The route to
+  Ridley's door takes the same rooms the other way: east from the elevator
+  along row 25 to `(30,25)`, down column 30 to `(30,28)`, row 30 from `(20,30)`
+  east to `(30,30)`, then `(30,29)` and west along row 29 to `(18,29)`. The
+  energy stage before the door can end anywhere; in three power-on runs it
+  ended in the row-30 rooms, where they farmed, and the door's stage climbs
+  east from there. Those runs had the shortest path west along row 25 in
+  their table and each reached the door this way instead, with the stage's
+  credit at `(25,25)` until `(22,29)`, a plateau of 745,600 to 1,392,000
+  executions. Back in
+  Brinstar the strategy first takes the Ice Beam (bit `$80` of the equipment
+  byte), since a Metroid can be killed only once frozen, and without it the
+  Metroids in Tourian latch on and drain energy: in one power-on run 44% of
+  executions ended in a death while its deepest state was in the stage to
+  the Zebetite door, against 10% over the million executions before it. Of the
+  two Ice Beams in the ROM's special item tables, Brinstar `(19,9)` and
+  Norfair `(26,12)`, the Norfair one is fewer route cells from where the
+  stage starts, the Brinstar elevator room `(22,11)`: 19 down the elevator,
+  east along row 14, up column 30 and west along row 12, against 28 to
+  `(19,9)`, because the shaft at column 22 does not climb from `(22,11)` to
+  `(22,10)` and the way there runs back through column 13 and row 7. The stage
+  scores the cell a state is in, as the Tourian elevator stage below does,
+  and is done on the Ice Beam bit. Picking up the Wave Beam would clear that
+  bit, and the stages after this one do not check it again; no route after
+  it passes the Wave Beam at Norfair `(18,21)`.
+  Before the Tourian
+  elevator, the strategy refills missiles to capacity first and then energy to
+  within 9.9 of full for the energy tanks held (`100 * energy_tanks + 90`, so
+  390 of 399.9 with three tanks), in that order
+  because farming missiles costs energy and an energy stage stays done after
+  the loss. The `tanks` term counts missile tanks as well as energy tanks, so
+  energy goals use `energy_tanks`; the preferences below use `tanks` on
+  purpose, to rank by tanks collected of either kind. Past Kraid a route stage
+  that leaves its route keeps the index of the last route cell it stood on at
+  an action end, except the walk to the refill rooms after Ridley, the walk
+  to the Ice Beam and the Tourian elevator stage, which score the cell they
+  are in and 0 off the route. On those three walks the off-route rooms are detours, so crediting
+  them would spread the stage's draws over dead ends. The way from Kraid back to the Norfair elevator needs
+  the other rule: it crosses `(7,24)` in Kraid's hideout only by a loop
+  through off-route rooms to the south and west that re-enters `(7,24)` from
+  the west, and that loop would score 0.
 - The boss stage climbs boss damage. It is done when Kraid is defeated, read
   from Kraid's own status byte: the key keeps the defeated bosses as bits (bit
   0 Kraid, bit 1 Ridley), because Ridley can fall first and a boss count would
@@ -147,8 +228,20 @@ leaves sideways only through a door; every door flips the scroll direction.
 Blast tiles (`$80` to `$9F`) are open going up, since Samus shoots up, and
 open going down only once the route's stage holds bombs. The missile route
 avoids red doors, since they open only to missiles. Each route is a shortest
-path in that graph. Elevators join Brinstar `(7,18)` to Kraid's hideout
-`(7,20)`.
+path in that graph except four: the route to Kraid's door, the route to
+Ridley's door, which follows the path power-on runs took, the walk to the
+refill rooms after Ridley, which follows the path a probe search took, and
+the route out of Ridley's hideout, whose table puts the row-30 cells ahead
+of its shortest path from Ridley's room. Elevators join Brinstar
+`(7,18)` to Kraid's hideout `(7,20)`. The route to Kraid's door joins three
+paths. Four cells run from `(20,9)` east along row 9 and up to `(22,8)`, out
+of the refill rooms below the corridor. Eleven cells run from `(20,11)` west
+along row 11 and up column 13 to `(13,8)`, the way recorded runs went from
+the refill rooms. Then comes the shortest path from the bombs room `(25,5)`.
+The row-9 cells meet it at `(22,7)` and the row-11 cells at `(13,7)`, both
+indexed past the bombs room, so a state on either skips the bombs-room loop.
+The energy stage before it is done at any action end with health at 64 or
+more, so the route stage can still start off the route, at objective 0.
 
 The place is the area byte, the map cell, boss damage and the Zebetite hits
 still needed, so every hit on a boss or a Zebetite column opens a new place
@@ -180,12 +273,22 @@ different place from one that has not. Without it, a state that fired a
 missile into a column shares a slot with the state that did not fire, and the
 preferences keep the one with more missiles. A column healing or respawning
 moves the state to another place without ranking it above or below the rest of
-Tourian. The game keeps five Zebetite slots at
+Tourian. A broken column does rank: the zebetites objective, and the mother_brain
+objective while she reads no damage, count the slots reading 2 or 3, so a
+slot the game reuses for a new column lowers the objective by that column.
+Once she reads damage the mother_brain objective is 5 plus boss damage and
+leaves the columns out, because they grow back while Samus fights her. She
+reads no damage before the first hit and also while she is out of view. The game keeps five Zebetite slots at
 `$0758`, eight bytes apart, with the slot's status at offset 0 (low nibble 1
-alive, 2 destroyed) and its missile hit count at offset 3; a column dies at
-eight hits while healing one hit every 64 frames it is not hit, and the game
-loads the columns of each screen as Samus enters it. The state also counts the
-destroyed columns for the `zebetite_destroyed` milestone.
+alive, 2 on the frames the column breaks, 3 once its tiles are cleared) and
+its missile hit count at offset 3; a column dies at eight hits while healing
+one hit every 64 frames it is not hit, at offset 4's timer, and the game loads
+the columns of each screen as Samus enters it and clears a slot whose screen
+scrolls out. The state counts the columns reading 2 or 3 as destroyed for the
+`zebetite_destroyed` milestone, since a RAM trace of a run to the ending reads
+3 at every action end after a column broke. The count falls when a cleared
+column's slot is reused, so it counts the broken columns still in a slot, not
+every column broken so far.
 The game keeps six enemy slots at `$0400`, sixteen bytes apart, with the current
 hit points at offset `$0b` and a mini-boss mark in bit 6 of offset `$0f`; `$ff`
 hit points mean the slot holds nothing that can be hurt. Cartridge RAM holds
@@ -294,6 +397,21 @@ by a predicate it was never recorded under. A campaign report names the areas a 
 map cells it observed; neither says which cells a route crossed, so neither can
 say which neighbour of a reached cell was never opened.
 
+`metroid-strategy-probe` replays a chord tape from power-on on the shared
+target under `metroid.toml` or `--strategy`, and prints the stage, objective
+and resources at every action where the stage changes and at the last one
+(`--every` prints every action, `--wram START:LEN` the frame bytes there, work
+RAM first and then the cartridge window, and `--cartridge START:LEN` any span
+of cartridge RAM, such as the room's tiles from offset 0; `--frames FIRST:LAST`
+prints every frame's record of the `--terms` it names, by default missiles,
+health, x, y and boss health, for the actions in that range). It ends with the frame's sha256 and
+the game's `rooted_genesis` verdict, so it shows whether the tape ends with
+Samus alive in play or in an item pickup before the ending, and which stages it earns on the way; the workload's other root
+checks (a goal, a reject or an overrun on the way, a missing endpoint key) are
+not applied, and a tape with no actions is refused. `--cartridge` reads the
+emulator after the action, so on an action that the target cut short at a goal
+or a reject it shows the state after the whole chord, not at the printed frame.
+
 ## Shared target
 
 `nes-eval` game `metroid-strategy` runs `MetroidStrategyGame`, the `Metroid`
@@ -307,9 +425,21 @@ its one move is the hand target's volley from [Actions](#actions). The game
 offers it at a `missiles` choice site while Samus is in play, alive, holding
 missiles and in a room with a missile target. One answer in 12 leaves the
 default chord, and the label is the count to fire, drawn evenly from 1 to the
-missiles held, as the hand target draws it, except that the label caps the
-count at 63. Where no volley can be offered the answer is an ordinary chord,
-while the hand target's volley waits 12 frames there. A `root_input` tape must end alive before the
+smaller of the missiles held and the missiles the room's target takes, and the
+label caps the count at 63. A
+closed door of palette 2 takes 10, any other closed missile door 5, the live
+Zebetite columns of the screen the hits they still need up to 8, one column's
+worth, and a boss in view its health over 4 rounded up, the damage one missile
+does, except Mother Brain, who takes one. She counts no second hit within 19
+frames of the last, while a volley fires about every 8 frames, so in the four
+tapes we measured a burst at her spent most of its missiles for nothing; one
+missile per answer spaces the shots by the actions between answers. With
+several targets in the room the largest of these counts. Where no
+volley can be offered the answer is an ordinary chord, while the hand target's
+volley waits 12 frames there. The hand
+target draws from 1 to every missile held, and a volley at a door it misses
+then spends the whole stock: Tourian's missile doors took 120 to 160 missiles
+in one volley in the hand campaign. A `root_input` tape must end alive before the
 ending in play or the item pickup pause, so a milestone tape the search
 produced roots unedited. `nes-film --game metroid-strategy` films its
 witness and milestone tapes, with `--root-input` for a rooted run, from power-on
@@ -336,6 +466,18 @@ the 64 snapshots of one replayed tape (H seed 742890759 to Kraid's defeat), a
 charge of about 9,016 bytes per snapshot. The shared target's `NesSnapshot<S>`
 is larger: it also holds the strategy's `Accumulator` and an observation with
 the decoded state inline, and its charge adds the accumulator's heap bytes.
+
+A power-on run to the ending on the shared target should use `memory_mib`
+8192. The archive's `memory_limit` is `memory_mib` less the draw-state and
+duration reserves. A power-on archive reaches Mother Brain's room with over a
+thousand tiers and 400,000 to 830,000 live entries, and at 2048 its charged
+bytes are at that limit there, so maintenance evicts snapshots and a try from
+an evicted parent first replays the parent's path from a resident ancestor.
+Eight power-on runs at 2048 cost 154 to 163 frames per try in the Mother Brain
+stage against 66 to 106 before it; three power-on runs at 8192 cost 63 to 79
+frames per try in that stage. At 2048 the same frame budget therefore buys
+about half the Mother Brain tries. A run rooted in Tourian holds under 100
+tiers and costs 67 to 98 frames per try there at 2048.
 
 ## Named milestone evaluation
 

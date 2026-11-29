@@ -35,7 +35,12 @@ const (
 	fenceSQL  = "UPDATE ready SET n = n + 1 WHERE k = 1"
 	readLevel = "linearizable"
 	modeEnv   = "HARNESS_RQLITE_MODE"
+	loadEnv   = "HARNESS_RQLITE_LOAD"
 )
+
+const loadPlaceholder = "load-PPPPPPPPPPPPPPPP-"
+
+var loadTemplate = "/opt/harmony/load-template.sqlite"
 
 var nodes = []string{
 	"http://127.0.0.1:4001",
@@ -71,13 +76,14 @@ var readySQL = [][]any{
 
 type adapter struct {
 	forward bool
+	loads   uint64
 }
 
 func (a adapter) Family() family.Family {
 	if a.forward {
 		return family.Log{}
 	}
-	return family.Register{}
+	return family.Register{Loads: a.loads}
 }
 
 type client struct {
@@ -118,11 +124,17 @@ func newClient(base string) *client {
 
 func (adapter) Nodes() []string { return nodeNames }
 
-func (a adapter) Connect(_ context.Context, _ int) (runner.Client, error) {
+func (a adapter) Connect(_ context.Context, process int) (runner.Client, error) {
 	if a.forward {
 		return forwardClient{}, nil
 	}
-	return newClient(nodes[sdk.Below("rqlite.connect", uint64(len(nodes)))]), nil
+	at := int(sdk.Below("rqlite.connect", uint64(len(nodes))))
+	if connections != nil {
+		if err := connections.record(process, at); err != nil {
+			fmt.Fprintf(os.Stderr, "connection record: %v\n", err)
+		}
+	}
+	return newClient(nodes[at]), nil
 }
 
 type forwardClient struct{}
@@ -211,34 +223,33 @@ func (adapter) Applied(ctx context.Context, node string) (uint64, error) {
 	return status.applied, err
 }
 
-const (
-	appliedNeverFalls  = "rqlite: a node's applied index never decreases while its process runs"
-	snapshotNeverFalls = "rqlite: a node's snapshot index never decreases while its process runs"
-)
+const appliedNeverFalls = "rqlite: a node's applied index never decreases while its process runs"
 
 func declareStatusProperties() {
 	sdk.Declare(sdk.KindAlways, appliedNeverFalls)
-	sdk.Declare(sdk.KindAlways, snapshotNeverFalls)
 }
 
 // The check retries a pinned read in new attempts, and a failed /status
 // attempt returns no index, so the last index a /status answer returned is kept
 // across attempts and named in each failed attempt's error.
 //
-// The answers also keep each node's highest applied and snapshot index per
-// process, which /status names by its start time. Within one process a correct
-// node applies entries in order and installs a snapshot only to move forward,
-// so a lower answer means the node went back to an older state. Answers to concurrent
-// requests can arrive out of order, so an answer is compared only with the
-// highest value among answers that arrived before its request was sent. An
-// answer that leaves an index out, as /status does while the store is closed,
-// is not compared for that index.
+// The answers also keep each node's highest applied index per process, which
+// /status names by its start time. Within one process a correct node applies
+// entries in order and installs a snapshot only to move forward, so a lower
+// applied index means the node went back to an older state. The snapshot index
+// is not compared: hashicorp/raft records it both when a local snapshot finishes
+// persisting and when a remote install completes, with no order between the two,
+// so it can fall while the state does not. Answers to concurrent requests can
+// arrive out of order, so an answer is compared only with the highest value
+// among answers that arrived before its request was sent. An answer that leaves
+// the applied index out, as /status does while the store is closed, is not
+// compared.
 type statusAnswers struct {
 	mu      sync.Mutex
 	clock   uint64
 	pending map[uint64]bool
 	last    map[string]statusAnswer
-	high    map[lifetime]*highs
+	high    map[lifetime]*high
 	assert  func(bool, string, map[string]any)
 	held    map[string]bool
 	failed  map[failure]bool
@@ -250,11 +261,9 @@ type statusAnswer struct {
 }
 
 type nodeStatus struct {
-	applied     uint64
-	snapshot    uint64
-	started     string
-	hasApplied  bool
-	hasSnapshot bool
+	applied    uint64
+	started    string
+	hasApplied bool
 }
 
 type lifetime struct {
@@ -293,11 +302,6 @@ func (h *high) observe(value, received, oldest uint64) {
 	h.rises = h.rises[keep:]
 }
 
-type highs struct {
-	applied  high
-	snapshot high
-}
-
 type failure struct {
 	lifetime
 	property string
@@ -307,7 +311,7 @@ func newStatusAnswers(assert func(bool, string, map[string]any)) *statusAnswers 
 	return &statusAnswers{
 		pending: map[uint64]bool{},
 		last:    map[string]statusAnswer{},
-		high:    map[lifetime]*highs{},
+		high:    map[lifetime]*high{},
 		assert:  assert,
 		held:    map[string]bool{},
 		failed:  map[failure]bool{},
@@ -361,14 +365,11 @@ func (s *statusAnswers) observe(node string, sent uint64, status nodeStatus, now
 	key := lifetime{node: node, started: status.started}
 	h := s.high[key]
 	if h == nil {
-		h = &highs{}
+		h = &high{}
 		s.high[key] = h
 	}
 	if status.hasApplied {
-		s.check(key, appliedNeverFalls, &h.applied, status.applied, sent)
-	}
-	if status.hasSnapshot {
-		s.check(key, snapshotNeverFalls, &h.snapshot, status.snapshot, sent)
+		s.check(key, appliedNeverFalls, h, status.applied, sent)
 	}
 }
 
@@ -420,9 +421,6 @@ func (c *client) indexes(ctx context.Context) (nodeStatus, error) {
 	var status struct {
 		Store struct {
 			DBAppliedIndex *uint64 `json:"db_applied_index"`
-			Raft           struct {
-				LastSnapshotIndex *raftStat `json:"last_snapshot_index"`
-			} `json:"raft"`
 		} `json:"store"`
 		Node struct {
 			StartTime string `json:"start_time"`
@@ -435,9 +433,6 @@ func (c *client) indexes(ctx context.Context) (nodeStatus, error) {
 	if applied := status.Store.DBAppliedIndex; applied != nil {
 		result.applied, result.hasApplied = *applied, true
 	}
-	if snapshot := status.Store.Raft.LastSnapshotIndex; snapshot != nil {
-		result.snapshot, result.hasSnapshot = uint64(*snapshot), true
-	}
 	return result, nil
 }
 
@@ -446,12 +441,7 @@ func (c *client) indexes(ctx context.Context) (nodeStatus, error) {
 type raftStat uint64
 
 func (r *raftStat) UnmarshalJSON(data []byte) error {
-	text := strings.Trim(string(data), `"`)
-	if text == "null" {
-		*r = 0
-		return nil
-	}
-	value, err := strconv.ParseUint(text, 10, 64)
+	value, err := strconv.ParseUint(strings.Trim(string(data), `"`), 10, 64)
 	if err != nil {
 		return fmt.Errorf("raft stat %s: %w", data, err)
 	}
@@ -537,6 +527,9 @@ func key(k string) (int64, error) {
 }
 
 func (c *client) Invoke(ctx context.Context, op family.Op) (any, error) {
+	if op.F == family.RegisterLoad {
+		return nil, c.load(ctx, op.V.(string))
+	}
 	if op.F == family.RegisterReplicas {
 		pinned, err := pinnedClient(ctx, op.Node)
 		if err != nil {
@@ -588,6 +581,59 @@ func (c *client) Invoke(ctx context.Context, op family.Op) (any, error) {
 		return value, nil
 	}
 	return nil, runner.Definite(fmt.Errorf("unknown operation %q", op.F))
+}
+
+// A load replaces the whole database through one Raft command. The template
+// holds every register key with a placeholder value of the same length as a
+// load value, so substituting the token keeps the SQLite file valid.
+func (c *client) load(ctx context.Context, token string) error {
+	template, err := os.ReadFile(loadTemplate)
+	if err != nil {
+		return runner.Definite(err)
+	}
+	marker := family.LoadValue(token, "")
+	if len(marker) != len(loadPlaceholder) {
+		return runner.Definite(fmt.Errorf("load: value prefix %q does not match the placeholder length", marker))
+	}
+	keys := len(family.Register{}.LoadKeys())
+	if count := bytes.Count(template, []byte(loadPlaceholder)); count != keys {
+		return runner.Definite(fmt.Errorf("load: template holds %d placeholders for %d keys", count, keys))
+	}
+	body := bytes.ReplaceAll(template, []byte(loadPlaceholder), []byte(marker))
+	status, text, _, err := c.send(ctx, c.base+"/db/load", body)
+	if err != nil {
+		return err
+	}
+	text = strings.TrimSpace(text)
+	switch {
+	case status == http.StatusServiceUnavailable || status == http.StatusMovedPermanently || refused(text):
+		return runner.Definite(fmt.Errorf("load: status %d: %s", status, text))
+	case status != http.StatusOK:
+		return fmt.Errorf("load: status %d: %s", status, text)
+	}
+	var resp response
+	if err := json.Unmarshal([]byte(text), &resp); err != nil {
+		return fmt.Errorf("load: decode %q: %w", text, err)
+	}
+	if resp.Error != "" {
+		if refused(resp.Error) {
+			return runner.Definite(fmt.Errorf("load: %s", resp.Error))
+		}
+		return fmt.Errorf("load: %s", resp.Error)
+	}
+	return nil
+}
+
+func loadRate() (uint64, error) {
+	text := os.Getenv(loadEnv)
+	if text == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseUint(text, 10, 64)
+	if err != nil || n > sdk.MaxChoiceOptions {
+		return 0, fmt.Errorf("bad %s %q: want 0 to %d", loadEnv, text, sdk.MaxChoiceOptions)
+	}
+	return n, nil
 }
 
 func (c *client) read(ctx context.Context, k int64, level string) (any, error) {
@@ -852,6 +898,46 @@ func runStepdown() error {
 	return errors.Join(stepdownFrom(via, target, retries, wait, out, newStepdownFacts()), out.Close())
 }
 
+func runStepdownOldest() error {
+	views := make([]raftView, len(nodes))
+	for at, base := range nodes {
+		views[at] = raftViewOf(context.Background(), base)
+	}
+	via := int(sdk.Below("rqlite.stepdown.via", uint64(len(nodes))))
+	retries := int(sdk.Below("rqlite.stepdown.retries", stepdownRetryChoices))
+	out, err := os.OpenFile(stepdownLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	wait := func() time.Duration {
+		return time.Duration(sdk.Below("rqlite.stepdown.wait", stepdownWaitChoices)) * stepdownWaitStep
+	}
+	return errors.Join(stepdownFrom(via, oldestFollower(views), retries, wait, out, newStepdownFacts()), out.Close())
+}
+
+func oldestFollower(views []raftView) string {
+	target := ""
+	var oldest uint64
+	for at, view := range views {
+		if !view.answered || view.state != "Follower" {
+			continue
+		}
+		if target == "" || view.compactedThrough() < oldest {
+			target, oldest = nodeNames[at], view.compactedThrough()
+		}
+	}
+	return target
+}
+
+func runLeader() error {
+	name, ok := leaderName(context.Background())
+	if !ok {
+		return errors.New("no node reports a leader")
+	}
+	_, err := fmt.Println(name)
+	return err
+}
+
 func stepdownFrom(via int, target string, retries int, wait func() time.Duration, out io.Writer, facts *stepdownFacts) error {
 	named := target
 	if named == "" {
@@ -909,19 +995,29 @@ func runSnapshot() error {
 		return err
 	}
 	defer out.Close()
-	return recordSnapshot(out, nodes)
+	return recordSnapshot(out, nodes, newSnapshotFacts())
 }
 
-func recordSnapshot(out io.Writer, bases []string) error {
+func recordSnapshot(out io.Writer, bases []string, facts *snapshotFacts) error {
 	via := sdk.Below("rqlite.snapshot.node", uint64(len(bases)))
 	trailing, set := snapshotTrailing()
 	named := "default"
 	if set {
 		named = strconv.FormatUint(trailing, 10)
 	}
+	ctx := context.Background()
+	if facts != nil {
+		facts.start(ctx, bases, int(via), trailing, set)
+	}
 	c := newClient(bases[via])
 	defer c.Close()
-	_, err := fmt.Fprintf(out, "%s node=%s trailing_logs=%s %s\n", uptime(), nodeNames[via], named, c.snapshot(context.Background(), trailing, set))
+	sent := uptime()
+	answer := c.snapshot(ctx, trailing, set)
+	_, err := fmt.Fprintf(out, "%s node=%s trailing_logs=%s %s\n", sent, nodeNames[via], named, answer)
+	if facts != nil {
+		facts.end(ctx)
+		err = errors.Join(err, facts.err)
+	}
 	return err
 }
 
@@ -953,8 +1049,12 @@ func main() {
 		switch os.Args[1] {
 		case "stepdown":
 			run = runStepdown
+		case "stepdown-oldest":
+			run = runStepdownOldest
 		case "snapshot":
 			run = runSnapshot
+		case "leader":
+			run = runLeader
 		}
 		if run != nil {
 			if err := run(); err != nil {
@@ -964,14 +1064,24 @@ func main() {
 			return
 		}
 	}
+	loads, err := loadRate()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	switch mode := os.Getenv(modeEnv); mode {
 	case "":
 		writes = newWriteFacts()
+		connections = newConnectionLog()
 		declareStatusProperties()
-		runner.Main(adapter{})
+		runner.Main(adapter{loads: loads})
 	case "forward":
 		if factsOn() {
 			fmt.Fprintf(os.Stderr, "%s needs the register mode\n", factsEnv)
+			os.Exit(2)
+		}
+		if loads > 0 {
+			fmt.Fprintf(os.Stderr, "%s needs the register mode\n", loadEnv)
 			os.Exit(2)
 		}
 		declareStatusProperties()

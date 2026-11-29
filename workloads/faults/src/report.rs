@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{error::Error, path::Path};
+use std::{collections::BTreeSet, error::Error, path::Path};
 
 use fault_policy::StandingWindow;
 use serde::{Deserialize, Serialize};
 
 use crate::archive::{FaultBugRecord, FaultFailureRecord, FaultHangRecord};
 use crate::guest::{GuestAnswer, answers_through};
-use crate::target::{ActionWindows, FaultAction, FaultObservations, standing_windows};
+use crate::target::{ActionWindows, FaultAction, FaultObservations, FaultStop, standing_windows};
 
 pub const BUG_REPORT_STEM: &str = "bug-";
 pub const HANG_REPORT_STEM: &str = "hang-";
@@ -50,12 +50,17 @@ impl BugReport {
         format!("{BUG_REPORT_STEM}{}.json", self.bug)
     }
 
-    pub fn write(&self, directory: &Path) -> Result<(), Box<dyn Error>> {
-        std::fs::write(
-            directory.join(self.file_name()),
-            serde_json::to_vec_pretty(self)?,
-        )?;
-        Ok(())
+    pub fn write(&self, directory: &Path, earlier: Option<&Path>) -> Result<(), Box<dyn Error>> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        let destination = directory.join(self.file_name());
+        if let Some(earlier) = earlier.map(|earlier| earlier.join(self.file_name()))
+            && std::fs::read(&earlier).is_ok_and(|existing| existing == bytes)
+            && link_or_copy(&earlier, &destination).is_ok()
+            && std::fs::read(&destination).is_ok_and(|linked| linked == bytes)
+        {
+            return Ok(());
+        }
+        replace_file(&destination, &bytes)
     }
 
     pub fn standing_bytes(&self) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -79,6 +84,7 @@ pub fn write_bug_reports(
     answers: &[GuestAnswer],
     bugs: &[FaultBugRecord],
     directory: &Path,
+    earlier: Option<&Path>,
 ) -> Result<Vec<BugReport>, Box<dyn Error>> {
     let mut written = Vec::with_capacity(bugs.len());
     for (index, bug) in bugs.iter().enumerate() {
@@ -92,10 +98,83 @@ pub fn write_bug_reports(
             &bug.observations,
         )?;
         report.answers = answers_through(answers, bug.input.actions.len());
-        report.write(directory)?;
+        report.write(directory, earlier)?;
         written.push(report);
     }
     Ok(written)
+}
+
+pub fn link_or_copy(source: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
+    let staging = tempfile::Builder::new().prefix(".link").tempdir_in(
+        destination
+            .parent()
+            .ok_or("link destination needs a parent")?,
+    )?;
+    let staged = staging.path().join("file");
+    let regular = std::fs::symlink_metadata(source)
+        .map_err(|error| format!("cannot read {}: {error}", source.display()))?
+        .file_type()
+        .is_file();
+    let linked = regular
+        && std::fs::hard_link(source, &staged).is_ok()
+        && std::fs::symlink_metadata(&staged)?.file_type().is_file();
+    if !linked {
+        if std::fs::symlink_metadata(&staged).is_ok() {
+            std::fs::remove_file(&staged)?;
+        }
+        std::fs::copy(source, &staged)
+            .map_err(|error| format!("cannot copy {}: {error}", source.display()))?;
+    }
+    std::fs::rename(&staged, destination)?;
+    Ok(())
+}
+
+pub fn replace_file(destination: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::NamedTempFile::new_in(
+        destination
+            .parent()
+            .ok_or("file destination needs a parent")?,
+    )?;
+    std::fs::write(temp.path(), bytes)?;
+    temp.persist(destination)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ViolationClass {
+    pub stop: FaultStop,
+    pub violations: BTreeSet<String>,
+    pub reports: Vec<String>,
+}
+
+#[must_use]
+pub fn violation_classes(reports: &[BugReport]) -> Vec<ViolationClass> {
+    let mut classes: Vec<ViolationClass> = Vec::new();
+    for report in reports {
+        let stop = report.observations.stop;
+        let violations = report.observations.violations();
+        match classes
+            .iter_mut()
+            .find(|class| class.stop == stop && class.violations == violations)
+        {
+            Some(class) => class.reports.push(report.file_name()),
+            None => classes.push(ViolationClass {
+                stop,
+                violations,
+                reports: vec![report.file_name()],
+            }),
+        }
+    }
+    classes
+}
+
+#[must_use]
+pub fn distinct_reports(reports: &[BugReport]) -> usize {
+    reports
+        .iter()
+        .map(|report| report.execution)
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -205,7 +284,8 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::target::{FaultOperation, FaultStop};
+    use crate::assertion::{AssertionKind, AssertionOutcome, Assertions};
+    use crate::target::FaultOperation;
     use std::num::NonZeroU16;
 
     const WINDOWS: ActionWindows = ActionWindows {
@@ -233,6 +313,52 @@ mod tests {
             &observations,
         )
         .expect("build a report")
+    }
+
+    #[test]
+    fn reports_with_one_stop_and_violation_set_share_a_class() {
+        let report = |bug, execution, point, violated: &[&str]| {
+            let mut assertions = Assertions::default();
+            for id in violated {
+                assertions.record(
+                    (*id).to_owned(),
+                    AssertionOutcome {
+                        kind: AssertionKind::Always,
+                        message: (*id).to_owned(),
+                        location: String::new(),
+                        passed: true,
+                        failed: true,
+                        holds: None,
+                        failure_details: None,
+                    },
+                );
+            }
+            let observations = FaultObservations {
+                stop: FaultStop::Assertion { point },
+                assertions,
+                ..FaultObservations::default()
+            };
+            BugReport::new(bug, execution, WINDOWS, &[], &[], &observations)
+                .expect("build a report")
+        };
+        let reports = [
+            report(1, 10, 1, &["register"]),
+            report(2, 10, 1, &["register", "liveness"]),
+            report(3, 20, 1, &["register"]),
+            report(4, 30, 2, &["register"]),
+        ];
+        assert_eq!(
+            violation_classes(&reports)
+                .iter()
+                .map(|class| class.reports.clone())
+                .collect::<Vec<_>>(),
+            [
+                vec!["bug-1.json".to_owned(), "bug-3.json".to_owned()],
+                vec!["bug-2.json".to_owned()],
+                vec!["bug-4.json".to_owned()],
+            ]
+        );
+        assert_eq!(distinct_reports(&reports), 3);
     }
 
     #[test]
@@ -301,10 +427,41 @@ mod tests {
     fn reports_are_written_under_their_ordinal() {
         let directory = tempfile::tempdir().expect("temp dir");
         let report = sample();
-        report.write(directory.path()).expect("write");
+        report.write(directory.path(), None).expect("write");
         let text = std::fs::read_to_string(directory.path().join("bug-1.json")).expect("read");
         let decoded: BugReport = serde_json::from_str(&text).expect("decode");
         assert_eq!(decoded, report);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_equal_to_the_earlier_chunk_is_linked_and_a_changed_one_is_written() {
+        use std::os::unix::fs::MetadataExt;
+        let earlier = tempfile::tempdir().expect("temp dir");
+        let directory = tempfile::tempdir().expect("temp dir");
+        let report = sample();
+        report.write(earlier.path(), None).expect("write");
+        report
+            .write(directory.path(), Some(earlier.path()))
+            .expect("link");
+        let inode = |path: &Path| {
+            let metadata = std::fs::metadata(path.join("bug-1.json")).expect("metadata");
+            (metadata.dev(), metadata.ino())
+        };
+        assert_eq!(inode(earlier.path()), inode(directory.path()));
+
+        let changed = tempfile::tempdir().expect("temp dir");
+        let mut other = sample();
+        other.execution += 1;
+        other
+            .write(changed.path(), Some(earlier.path()))
+            .expect("write");
+        assert_ne!(inode(earlier.path()), inode(changed.path()));
+        let text = std::fs::read_to_string(changed.path().join("bug-1.json")).expect("read");
+        assert_eq!(
+            serde_json::from_str::<BugReport>(&text).expect("decode"),
+            other
+        );
     }
 
     #[test]
@@ -339,6 +496,7 @@ mod tests {
             &[answer(1), answer(2)],
             &bugs,
             directory.path(),
+            None,
         )
         .expect("write");
         assert_eq!(written[0].answers, vec![answer(1)]);

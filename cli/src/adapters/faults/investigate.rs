@@ -13,9 +13,7 @@ use crate::selection::Point;
 pub use crate::selection::Selection;
 
 pub(super) fn recorded_report(manifest: &Manifest) -> Result<Report> {
-    Ok(serde_json::from_value(
-        manifest.record.payload["outcome"].clone(),
-    )?)
+    manifest.report()
 }
 
 fn bug_index(bug: usize, length: usize) -> Result<usize> {
@@ -40,11 +38,14 @@ pub fn selected_actions(manifest: &Manifest, bug: Option<usize>) -> Result<Vec<F
     }
 }
 
-fn report_witness(report: &Report, bug: Option<usize>) -> Result<ReplaySummary> {
+fn report_witness(
+    report: &Report,
+    directory: &std::path::Path,
+    bug: Option<usize>,
+) -> Result<ReplaySummary> {
     if let Some(bug) = bug {
         report.bugs[bug_index(bug, report.bugs.len())?]
-            .replay
-            .clone()
+            .witness(directory)?
             .ok_or_else(|| "this finding has no successful replay evidence".into())
     } else {
         report
@@ -56,7 +57,7 @@ fn report_witness(report: &Report, bug: Option<usize>) -> Result<ReplaySummary> 
 }
 
 pub(super) fn recorded_witness(manifest: &Manifest, bug: Option<usize>) -> Result<ReplaySummary> {
-    report_witness(&recorded_report(manifest)?, bug)
+    report_witness(&recorded_report(manifest)?, manifest.directory()?, bug)
 }
 
 pub(super) fn equivalent(expected: &ReplaySummary, actual: &ReplaySummary) -> bool {
@@ -117,12 +118,12 @@ fn same_end_evidence(expected: &ReplaySummary, actual: &ReplaySummary) -> bool {
         && expected.timeline == actual.timeline
 }
 
-fn command_replay_matches(original: &Manifest, actual: serde_json::Value) -> bool {
-    crate::oci::equivalent_record(
-        original.record.payload["outcome"].clone(),
+fn command_replay_matches(original: &Manifest, actual: serde_json::Value) -> Result<bool> {
+    Ok(crate::oci::equivalent_record(
+        original.outcome()?,
         actual,
         original.config.backend,
-    )
+    ))
 }
 
 #[cfg(feature = "frontend")]
@@ -141,7 +142,7 @@ pub fn replay_saved(
         return Err("repeat must be positive".into());
     }
     let source = saved.path;
-    let original = Manifest::from_record(saved.manifest)?;
+    let original = Manifest::from_record(saved.manifest, &source)?;
     original.verify(&source)?;
     if original.status != "complete" {
         return Err("a failed or incomplete recording cannot certify exact replay".into());
@@ -158,7 +159,7 @@ pub fn replay_saved(
     let recorded = if original.bundle.is_some() {
         let actions = selected_actions(&original, selection.finding)?;
         let report = recorded_report(&original)?;
-        let expected = report_witness(&report, selection.finding)?;
+        let expected = report_witness(&report, &source, selection.finding)?;
         if selection.finding.is_none()
             && expected.state_hash_encoding != StateHashEncoding::Unavailable
             && report
@@ -200,7 +201,7 @@ pub fn replay_saved(
                 false,
             )?;
             manifest.pin_outcome(&new)?;
-            if !command_replay_matches(&original, new) {
+            if !command_replay_matches(&original, new)? {
                 Err("replay diverged from the recorded command execution".into())
             } else {
                 Ok(0)
@@ -266,11 +267,11 @@ fn shifted_answers(answers: &[GuestAnswer], cut: usize, offset: usize) -> Vec<Gu
 pub fn branch_saved(request: crate::adapters::Request, saved: crate::runs::Saved) -> Result<u8> {
     let selection = request.selection.ok_or("select a search or branch")?;
     let source = saved.path;
-    let original = Manifest::from_record(saved.manifest)?;
+    let original = Manifest::from_record(saved.manifest, &source)?;
     original.verify(&source)?;
-    if original.bundle.is_none() {
+    let Some(bundle) = original.bundle.as_deref() else {
         return Err("branching requires a supervised application scenario".into());
-    }
+    };
     let (actions, boundaries, anchor) = if selection.finding.is_none()
         && request.point.step == Some(0)
         && original.mode == "search"
@@ -300,6 +301,7 @@ pub fn branch_saved(request: crate::adapters::Request, saved: crate::runs::Saved
     let mut answers = Vec::new();
     if let Some(path) = request.actions {
         let recorded = faults_workload::parse_recorded_input(&fs::read_to_string(path)?)?;
+        faults_workload::prepare::check_parked_pauses(bundle, &recorded.actions)?;
         continuation.extend(recorded.actions);
         answers.extend(recorded.answers);
     }
@@ -411,15 +413,53 @@ fn undecided_line(undecided: &serde_json::Value) -> Option<String> {
 }
 
 #[cfg(feature = "frontend")]
+fn violation_lines(replay: &serde_json::Value, finding: &serde_json::Value) -> Vec<String> {
+    let ids = |value: &serde_json::Value| -> Vec<String> {
+        value["violations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let detail_line = |id: &str| {
+        finding["violation_details"]
+            .get(id)
+            .map(|text| format!("    details: {}", text.as_str().unwrap_or_default()))
+    };
+    let replayed = ids(replay);
+    let mut lines = Vec::new();
+    for violation in &replayed {
+        lines.push(format!("  violation: {violation}"));
+        lines.extend(detail_line(violation));
+    }
+    for id in ids(finding) {
+        if !replayed.contains(&id) {
+            lines.push(format!(
+                "  violation in the search, not in this replay: {id}"
+            ));
+            lines.extend(detail_line(&id));
+        }
+    }
+    lines
+}
+
+#[cfg(feature = "frontend")]
 pub fn inspect(selection: Selection, json: bool) -> Result<u8> {
     let path = crate::runs::locate(&selection.run)?;
     let manifest = Manifest::read(&path)?;
-    let report = manifest.record.payload["outcome"].clone();
+    let report = manifest.outcome()?;
     let selected = if let Some(bug) = selection.finding {
         let bugs = report["bugs"]
             .as_array()
             .ok_or("this recording has no findings")?;
-        bugs[bug_index(bug, bugs.len())?].clone()
+        let mut selected = bugs[bug_index(bug, bugs.len())?].clone();
+        let summary: package::BugSummary = serde_json::from_value(selected.clone())?;
+        if let Some(witness) = summary.witness(&path)? {
+            selected["replay"] = serde_json::to_value(witness)?;
+        }
+        selected
     } else {
         report
     };
@@ -441,7 +481,7 @@ pub fn inspect(selection: Selection, json: bool) -> Result<u8> {
         if let Some(error) = &manifest.error {
             println!("error: {error}");
         }
-        let show_replay = |replay: &serde_json::Value| {
+        let show_replay = |replay: &serde_json::Value, finding: &serde_json::Value| {
             println!(
                 "actions: {}; recovery actions: {}; stop: {}; state: {}",
                 replay["actions_applied"],
@@ -453,8 +493,8 @@ pub fn inspect(selection: Selection, json: bool) -> Result<u8> {
                     replay["state_hash"].to_string()
                 }
             );
-            for violation in replay["violations"].as_array().into_iter().flatten() {
-                println!("  violation: {}", violation.as_str().unwrap_or_default());
+            for line in violation_lines(replay, finding) {
+                println!("{line}");
             }
             if let Some(keys) = replay["check"]["undecided_keys"]
                 .as_u64()
@@ -468,7 +508,7 @@ pub fn inspect(selection: Selection, json: bool) -> Result<u8> {
                 "finding {bug}: confirmed={}; execution={}",
                 selected["confirmed"], selected["execution"]
             );
-            show_replay(&selected["replay"]);
+            show_replay(&selected["replay"], &selected);
             println!(
                 "timeline: harmony show {} --timeline --finding {bug}\nbranch: harmony branch {} --finding {bug}",
                 path.display(),
@@ -491,7 +531,7 @@ pub fn inspect(selection: Selection, json: bool) -> Result<u8> {
                 );
             }
             for replay in selected["replays"].as_array().into_iter().flatten() {
-                show_replay(replay);
+                show_replay(replay, &serde_json::Value::Null);
             }
             for assertion in selected["never_satisfied"].as_array().into_iter().flatten() {
                 println!("unmet Sometimes or Reachable assertion: {assertion}");
@@ -525,7 +565,18 @@ pub fn timeline(selection: Selection, point: Point, json: bool) -> Result<u8> {
     if point.specified() {
         let (_, boundaries, anchor) = trajectory(&witness, selection.finding.is_some());
         let step = point.resolve(&boundaries, anchor)?;
+        let console = witness.console_through(step as u64);
+        let dropped = witness
+            .timeline
+            .iter()
+            .take_while(|entry| entry.step as usize <= step)
+            .map(|entry| entry.console_dropped)
+            .sum();
         witness.timeline.retain(|entry| entry.step as usize == step);
+        if let Some(entry) = witness.timeline.first_mut() {
+            entry.console = console;
+            entry.console_dropped = dropped;
+        }
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&witness.timeline)?);
@@ -581,18 +632,20 @@ pub fn logs(
             return Err("command logs have no action boundaries; omit point selectors".into());
         }
         let serial = fs::read(path.join("serial.log"))?;
-        if manifest.bundle.is_none() {
-            if let Some(expected) = manifest.record.payload["outcome"]["serial_sha256"].as_str() {
-                if crate::runtime::digest(&serial) != expected {
-                    return Err("recorded serial.log has changed".into());
-                }
-            } else if manifest.status == "complete" {
-                return Err("completed command has no saved serial digest".into());
+        if let Some(expected) = manifest.outcome()?["serial_sha256"].as_str() {
+            if crate::runtime::digest(&serial) != expected {
+                return Err("recorded serial.log has changed".into());
             }
+        } else if manifest.status == "complete" {
+            return Err("completed command has no saved serial digest".into());
         }
         sections.push(serde_json::json!({"source":"console","step":null,"lines":filter(&String::from_utf8(serial)?)}));
     } else {
-        let witness = match recorded_witness(&manifest, selection.finding) {
+        let outcome = manifest.outcome()?;
+        let witness = match serde_json::from_value::<Report>(outcome)
+            .map_err(Into::into)
+            .and_then(|report| report_witness(&report, &path, selection.finding))
+        {
             Ok(witness) => Some(witness),
             Err(_)
                 if selection.finding.is_none()
@@ -610,12 +663,12 @@ pub fn logs(
             } else {
                 None
             };
-            for step in witness
-                .timeline
-                .into_iter()
-                .filter(|step| at.is_none_or(|at| at == step.step))
-            {
-                sections.push(serde_json::json!({"source":"console","step":step.step,"lines":filter(&step.console)}));
+            if let Some(at) = at {
+                sections.push(serde_json::json!({"source":"console","step":at,"lines":filter(&witness.console_through(at))}));
+            } else {
+                for step in &witness.timeline {
+                    sections.push(serde_json::json!({"source":"console","step":step.step,"lines":filter(&step.console)}));
+                }
             }
         }
     }
@@ -680,6 +733,51 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_shows_the_details_after_each_violation_that_has_them() {
+        let replay = serde_json::json!({"violations": ["highest", "acked"]});
+        let finding = serde_json::json!({
+            "violations": ["highest", "acked"],
+            "violation_details": {"highest": "{\"answer\":333,\"node\":\"n1\"}"},
+        });
+        assert_eq!(
+            violation_lines(&replay, &finding),
+            [
+                "  violation: highest",
+                "    details: {\"answer\":333,\"node\":\"n1\"}",
+                "  violation: acked",
+            ]
+        );
+        assert_eq!(
+            violation_lines(&replay, &serde_json::Value::Null),
+            ["  violation: highest", "  violation: acked"]
+        );
+    }
+
+    #[test]
+    fn a_finding_lists_violations_its_replay_did_not_reproduce_with_or_without_details() {
+        let finding = serde_json::json!({
+            "violations": ["highest", "acked"],
+            "violation_details": {"highest": "{\"answer\":333,\"node\":\"n1\"}"},
+        });
+        assert_eq!(
+            violation_lines(&serde_json::json!({"violations": []}), &finding),
+            [
+                "  violation in the search, not in this replay: highest",
+                "    details: {\"answer\":333,\"node\":\"n1\"}",
+                "  violation in the search, not in this replay: acked",
+            ]
+        );
+        assert_eq!(
+            violation_lines(&serde_json::json!({"violations": ["acked"]}), &finding),
+            [
+                "  violation: acked",
+                "  violation in the search, not in this replay: highest",
+                "    details: {\"answer\":333,\"node\":\"n1\"}",
+            ]
+        );
+    }
+
+    #[test]
     fn exact_replay_rejects_changed_timeline_and_console() {
         use faults_workload::{package::ReplayStep, target::FaultObservations};
         let mut expected =
@@ -689,6 +787,7 @@ mod tests {
             action: None,
             observation: FaultObservations::default(),
             console: "ready".into(),
+            console_dropped: 0,
             settlement: false,
             choices: 0,
         }];
@@ -777,6 +876,7 @@ mod tests {
             key: faults_workload::key::KeyRequest::default(),
             answers: Vec::new(),
             hold_hooks: false,
+            vocabulary: None,
         };
         let mut report = Report::new(
             "replay",
@@ -805,7 +905,7 @@ mod tests {
         record.status = status.into();
         record.payload = serde_json::json!({
             "bundle":"node app \"/bin/app\"\n","actions":[],"settle":true,
-            "outcome":serde_json::to_value(&report).unwrap()
+            "outcome":super::super::runs::recorded_outcome(path, "report.json")
         });
         record.save(path).unwrap();
     }
@@ -885,7 +985,8 @@ mod tests {
         config.workload.package = "faults".into();
         let mut manifest = crate::runs::Manifest::new(config, "command").unwrap();
         manifest.payload = serde_json::json!({
-            "bundle": null, "actions": [], "settle": true, "outcome": recorded
+            "bundle": null, "actions": [], "settle": true,
+            "outcome": super::super::runs::recorded_outcome(dir.path(), "run.json")
         });
         manifest.save(dir.path()).unwrap();
         let original = Manifest::read(dir.path()).unwrap();
@@ -897,11 +998,11 @@ mod tests {
         )
         .unwrap();
         assert!(original.verify(dir.path()).is_err());
-        assert!(!command_replay_matches(&original, replacement));
+        assert!(command_replay_matches(&original, replacement).is_err());
     }
 
     #[test]
-    fn finding_selection_uses_the_report_from_the_verified_manifest() {
+    fn finding_selection_refuses_a_report_changed_after_the_manifest() {
         use faults_workload::{
             package::{BugSummary, Report},
             target::{FaultObservations, FaultStop},
@@ -922,6 +1023,7 @@ mod tests {
             key: faults_workload::key::KeyRequest::default(),
             answers: Vec::new(),
             hold_hooks: false,
+            vocabulary: None,
         };
         let mut report = Report::new(
             "search",
@@ -938,6 +1040,7 @@ mod tests {
             actions: Vec::new(),
             stop: FaultStop::Assertion { point: 2 },
             violations: vec!["2".into()],
+            violation_details: Default::default(),
             sometimes: Vec::new(),
             state_hash: String::new(),
             state_hash_encoding: StateHashEncoding::EnginePageDigest,
@@ -948,6 +1051,9 @@ mod tests {
                 1,
                 1,
             )),
+            timeline: Some(
+                faults_workload::package::TimelineFile::write(dir.path(), 1, &[]).unwrap(),
+            ),
         });
         report.write(dir.path()).unwrap();
         let mut config = crate::config::Config::default();
@@ -956,13 +1062,38 @@ mod tests {
         let mut manifest = crate::runs::Manifest::new(config, "search").unwrap();
         manifest.payload = serde_json::json!({
             "bundle": "node app \"/bin/app\"\n", "actions": [], "settle": true,
-            "outcome": serde_json::to_value(&report).unwrap()
+            "outcome": super::super::runs::recorded_outcome(dir.path(), "report.json")
         });
         manifest.save(dir.path()).unwrap();
         let original = Manifest::read(dir.path()).unwrap();
         original.verify(dir.path()).unwrap();
 
         let recorded_hash = report.bugs[0].replay.as_ref().unwrap().state_hash.clone();
+        assert!(!recorded_report(&original).unwrap().bugs[0].confirmed);
+        assert!(selected_actions(&original, Some(1)).unwrap().is_empty());
+        assert_eq!(
+            recorded_witness(&original, Some(1)).unwrap().state_hash,
+            recorded_hash
+        );
+        let timeline = dir.path().join("bug-1-timeline.json");
+        let kept = dir.path().join("kept-timeline.json");
+        fs::rename(&timeline, &kept).unwrap();
+        assert_eq!(original.report_hint().unwrap().bugs.len(), 1);
+        for error in [
+            recorded_report(&original).map(drop).unwrap_err(),
+            recorded_witness(&original, Some(1)).map(drop).unwrap_err(),
+            original.verify(dir.path()).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("bug-1-timeline.json"), "{error}");
+        }
+        fs::write(&timeline, b"[ ]").unwrap();
+        let changed = recorded_report(&original)
+            .map(drop)
+            .unwrap_err()
+            .to_string();
+        assert!(changed.contains("differs"), "{changed}");
+        fs::rename(&kept, &timeline).unwrap();
+        original.verify(dir.path()).unwrap();
         report.bugs[0].confirmed = true;
         report.bugs[0]
             .actions
@@ -973,12 +1104,17 @@ mod tests {
         report.bugs[0].replay.as_mut().unwrap().state_hash = "changed".into();
         report.write(dir.path()).unwrap();
         assert!(original.verify(dir.path()).is_err());
-        assert!(!recorded_report(&original).unwrap().bugs[0].confirmed);
-        assert!(selected_actions(&original, Some(1)).unwrap().is_empty());
-        assert_eq!(
-            recorded_witness(&original, Some(1)).unwrap().state_hash,
-            recorded_hash
-        );
+        for error in [
+            recorded_report(&original).map(drop).unwrap_err(),
+            selected_actions(&original, Some(1)).map(drop).unwrap_err(),
+            recorded_witness(&original, Some(1)).map(drop).unwrap_err(),
+        ] {
+            assert!(
+                error
+                    .to_string()
+                    .contains("recorded report.json has changed")
+            );
+        }
     }
 
     #[test]
@@ -1003,6 +1139,7 @@ mod tests {
             key: faults_workload::key::KeyRequest::default(),
             answers: Vec::new(),
             hold_hooks: false,
+            vocabulary: None,
         };
         let mut report = Report::new(
             "search",
@@ -1019,6 +1156,7 @@ mod tests {
             actions: Vec::new(),
             stop: FaultStop::Assertion { point: 2 },
             violations: vec!["2".into()],
+            violation_details: Default::default(),
             sometimes: Vec::new(),
             state_hash: String::new(),
             state_hash_encoding: StateHashEncoding::EnginePageDigest,
@@ -1029,6 +1167,9 @@ mod tests {
                 1,
                 1,
             )),
+            timeline: Some(
+                faults_workload::package::TimelineFile::write(dir.path(), 1, &[]).unwrap(),
+            ),
         });
         report.write(dir.path()).unwrap();
         let mut shared = crate::config::Config::default();
@@ -1040,7 +1181,7 @@ mod tests {
         record.status = "complete".into();
         record.payload = serde_json::json!({
             "bundle":"node app \"/bin/app\"\n","actions":[],"settle":true,
-            "outcome":serde_json::to_value(&report).unwrap()
+            "outcome":super::super::runs::recorded_outcome(dir.path(), "report.json")
         });
         record.save(dir.path()).unwrap();
 
@@ -1062,7 +1203,7 @@ mod tests {
 
         report.bugs[0].confirmed = true;
         report.write(dir.path()).unwrap();
-        record.payload["outcome"] = serde_json::to_value(&report).unwrap();
+        record.payload["outcome"] = super::super::runs::recorded_outcome(dir.path(), "report.json");
         record.save(dir.path()).unwrap();
         let later_error = replay(
             Selection {
@@ -1105,6 +1246,7 @@ mod tests {
                     ..Default::default()
                 },
                 console: String::new(),
+                console_dropped: 0,
                 settlement: step > 1,
                 choices: 0,
             })

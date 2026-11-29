@@ -43,10 +43,12 @@ the loops inside that operation. The count is kept in units of 2^-20, so a
 visit to a site past its millionth visit counts 2^-20. A park command's fourth
 and fifth words give an optional target: a half-open range of module offsets,
 with `(0, 0)` for none. With a target, only edges whose site falls in the range
-count toward `k`, and an empty range makes the command invalid. A park
-command of kind 5 takes the same words but counts from its arming: each counted
-edge counts one whatever its site's visit count, so the `k`-th counted edge
-after the arm is held. Kind 2 keeps the visit share. Before the hold it writes one JSON line through `fuzz_json_data`:
+count toward `k`, and an empty range makes the command invalid. A park armed
+by the command keeps the visit share, except under a target one offset wide,
+where each visit counts one. A park adopted from the park page,
+described below, counts from its arming instead: each counted edge counts one
+whatever its site's visit count, so the `k`-th counted edge after the resume is
+held. Before the hold the runtime writes one JSON line through `fuzz_json_data`:
 `{"harmony_park":{"site":S,"edges":K}}`. When the instrumentation passes a
 code address, the site is that address's offset into the loaded module that
 contains it, so parks in different processes of one executable share site
@@ -63,26 +65,187 @@ priority over a park on the same edge.
 On Linux on x86_64 and arm64, a park also records whether the held thread,
 once released, reads shared memory that another process changed during the
 hold. Before the hold, the runtime copies every `rw-s` mapping listed in
-`/proc/self/maps`, up to 16 mappings and 1 MiB in total. After the hold it
-compares each mapping with its copy and removes all access to the pages that
-changed, up to 256 pages, then installs a `SIGSEGV` handler. When the released
-thread faults on one of those pages, the handler decodes whether the access
-is a read from the fault context. On arm64 the syndrome register also gives
-the access width; an access of unknown width, and every access on x86_64,
-counts as 16 bytes. A read that covers a changed byte marks the watch, and the
-handler restores access to the page so the access completes. The thread's
-next instrumented edge removes access again. If the thread reads a changed
-byte within its first 50 instrumented edges after release, the runtime writes
-`{"harmony_park_read":{"site":S,"edges":N}}` through `fuzz_json_data`, where
-`S` is the park's site and `N` is the edge count at the read. The watch ends at
-that report or at the 50th edge, restoring every page and the previous
-handler. Faults from other threads restore their page and leave it
-unwatched. A fault outside the watched pages goes to the handler that was
-installed before the watch. One park at a time owns the watch; a park that
-lands while another hold or watch is in progress is not watched. A forked
-child ends any watch it inherits. A shared mapping names state that other
-processes can change, so a read of changed bytes right after release marks a
-stop placed between reading and using that state.
+`/proc/self/maps`, up to 16 mappings and 1 MiB in total. Another thread can
+unmap, shrink, replace or change the protection of a mapping while the parked
+thread sleeps or after it is released, so the runtime decides page by page
+whether a recorded page is still the one it copied. A page is still recorded
+when the line of `/proc/self/maps` that contains it is shared, names the same
+device and inode, and maps the page at the same file offset as when it was
+copied. After the hold the line must be `rw-s`; during the watch, `---s` also
+counts, since the watch itself sets that protection. Any other protection on
+the line means the program changed it. A page that is no longer recorded is
+dropped. The rule runs on the parked thread, outside the signal handler: in
+the comparison after the hold, when an edge removes access again, and when the
+watch ends. If `/proc/self/maps` cannot be opened, or a read fails partway
+through it, the comparison drops every page, the re-protection at an edge
+releases every page it would have protected, and the end of the watch treats
+every page as still recorded. The runtime compares each still-recorded page
+with its copy and removes all access to the pages that changed, up to 256
+pages, then installs a `SIGSEGV` handler with `SA_ONSTACK`, so it runs on the
+thread's signal stack where Go requires it. A dropped page reports nothing:
+its changed bytes do not count as changes, and a hold whose changed pages are
+all dropped is not watched. Two mappings that share an inode and offset, such
+as an io_uring ring unmapped and mapped again at the same address, pass the
+identity check, so differences between them count as changes.
+
+The handler acts on any fault, from any thread, at an address inside a page
+the watch protected. It restores read and write access to that page and
+returns, so the access runs again. If restoring access fails, as it does for a
+page that was unmapped, the fault goes to the handler that was installed
+before the watch. The handler reads no file and does not apply the per-page
+rule, so a page that the program made read-only during the watch becomes
+writable again if the program touches it before the watch ends, and a page
+that was replaced by another mapping at the same address gets read and write
+access. When the faulting thread is the parked one, the handler also decodes
+whether the access is a read from the fault context. On arm64 the syndrome
+register also gives the access width; an access of unknown width, and every
+access on x86_64, counts as 16 bytes. A read that covers a changed byte marks
+the watch. The parked thread's next instrumented edge removes access again
+from up to four of the pages it touched since the previous edge, the ones that
+are still recorded, and releases the rest; a touched page beyond those four
+stays accessible until the watch ends. A fault from another thread releases
+its page, so the page stays accessible for the rest of the watch. If the
+parked thread reads a changed byte within its first 50 instrumented edges
+after release, the runtime writes `{"harmony_park_read":{"site":S,"edges":N}}`
+through `fuzz_json_data`, where `S` is the park's site and `N` is the edge
+count at the read. The watch ends at that report or at the 50th edge,
+restoring access to every listed page that is still recorded, released or not,
+and restoring the previous handler. A page that the program made read-only and
+did not touch during the watch keeps the program's protection. While a page is
+protected, a system call that reads or writes it from the kernel, such as
+`read` into it or `write` from it, returns `EFAULT` instead of faulting, so
+the handler never sees that access.
+
+A fault outside the watched pages goes to the handler that was installed
+before the watch. The runtime calls that handler with the handler's own signal
+mask applied. When the earlier disposition is the default, or is ignore and
+the fault came from the hardware, the runtime ends the watch: it restores
+access to every listed page and the earlier disposition, and clears the watch
+so the parked thread's next edge changes nothing. If the signal was sent
+rather than raised by a fault, it then raises the signal again so the process
+ends as it would have. A sent signal that the earlier disposition ignores is
+ignored. One park at a time owns the watch; a park that lands while another
+hold or watch is in progress is not watched. A forked child ends any watch it
+inherits and closes any pipe it inherits from a copy or comparison in
+progress. A shared mapping names state that other processes can change, so a
+read of changed bytes right after release marks a stop placed between reading
+and using that state. The runtime saves `errno` when an instrumented edge
+enters it and restores it on return, because the park path makes system calls
+that fail by design, such as `process_vm_readv` on a kernel without it.
+
+The copy and the comparison never read a recorded mapping through a pointer. A
+thread can unmap a mapping between the second read of `/proc/self/maps` and
+the comparison, and a load from an unmapped address would raise `SIGSEGV` in
+the instrumented thread and end the node as if the program had crashed. The
+runtime reads memory with `process_vm_readv` on its own process ID, which
+returns `EFAULT` or a short count for an unmapped range. When the call does
+not read the whole range, the runtime writes the range into a pipe and reads
+it back, 4096 bytes at a time; `write` from an unmapped address returns
+`EFAULT` instead of faulting. Any error other than `EFAULT`, whatever its
+cause, makes the runtime stop calling `process_vm_readv` for the rest of the
+process and use the pipe alone. A range that the pipe cannot carry in full is
+not recorded, and a page that the pipe cannot carry in full after the hold is
+dropped as above. The x86_64 KVM guest kernel starts from `allnoconfig`
+without `CONFIG_CROSS_MEMORY_ATTACH`, so `process_vm_readv` returns `ENOSYS`
+there and guest nodes use the pipe from their first watched hold. The pipe is
+opened on first use, closed after any failed transfer, opened again for the
+next one, and closed at the end of the copy and of the comparison. Each 4096
+bytes therefore costs at most five system calls: a `process_vm_readv` attempt,
+a pipe creation, a write, and either a read or the two closes after a failure.
+With two closes at the end of each pass, a park makes at most 2 * (5 * 256 +
+2) = 2,564 system calls to read memory for the 1 MiB limit. Each read of
+`/proc/self/maps` goes through a 256-byte buffer, with no limit on the file's
+length. The runtime reads the file once before the hold, once after it, once
+at each instrumented edge that has pages to protect again, and once when the
+watch ends.
+
+## Park page
+
+When the supervisor's bundle carries `park-page`, each node process inherits a
+one-page shared memory file in `HARMONY_EVENT_PAGE_FD` beside the two event
+descriptors. The runtime maps it read-only before it sends the hello and keeps
+the descriptor open, so an image the node `exec`s inherits the descriptor with
+the event descriptors and maps the page again. A runtime starts with
+generation 0 as seen: each node process gets a new page, so the record on the
+page is always the node's current parked pause (ours), and a runtime that
+starts after a record was written, in a late first callback or after an
+`exec`, adopts it at its first callback. If the variable is set but the mapping
+fails, the runtime does not start and sends no hello. Without the variable the
+runtime takes the path described above, with no page.
+
+The page holds six `u64` words: generation, edge count `k`, hold in
+nanoseconds, the target start and end, and the pid of the node process the
+supervisor spawned. The supervisor writes the pid once, right after the spawn
+and before any record. It writes a record while the node is stopped for a
+parked pause (ours) and sends `SIGCONT` after it. It makes the generation odd,
+writes the fields, and stores the next even generation with release ordering.
+The runtime reads the page at the start of
+every callback and of every control command, under the callback lock. It loads
+the generation with acquire ordering, stops if it is already seen, and skips it
+if it is odd. Otherwise it reads the fields and loads the generation again; a
+changed generation is skipped too. A callback that skips a read spends no park
+at all, neither the new record's nor one armed before it, and the read retries
+at the next callback. An accepted record with zero edges clears a park adopted
+from the page. Any other accepted record arms a park that counts from its
+arming, as above; a record outside the command's ranges is marked seen and
+arms nothing.
+
+Only the spawned process arms a record: a runtime whose `getpid()` differs
+from the page's pid word marks each record seen and arms nothing. So a node
+whose instrumented process is not the spawned pid never adopts a record. A
+wrapper that forks the server instead of `exec`ing it is such a node: its
+parked pauses run as plain pauses, and the supervisor reports each one as
+`unadopted` (see the supervisor README). A server in its own pid namespace
+usually is too, but the check compares bare numbers, so a server whose pid
+inside its namespace equals the spawned pid adopts and fires the record. rqlite's node chain keeps the pid: `node.sh` `exec`s `harness-net`,
+which `exec`s `ip netns exec`, which `exec`s `rqlited`, and none of the node's
+namespaces is a pid namespace. The pid word also covers a
+process that forked before its runtime started, which has no fork handler to
+drop the page.
+
+A park adopted from the page ends only through the page. A disarm command
+leaves it armed, because a disarm the supervisor sent before a pause can be
+read after the resume that published the next record. A clearing record leaves
+a park armed by command alone, and an arm command replaces a park adopted from
+the page with its own.
+
+The claim that the first visit after the resume counts rests on that order and
+on the supervisor's stop check. A process-directed `SIGSTOP` marks one thread,
+and the node's other threads can run user code until the group stop has taken
+effect. So the supervisor writes a record only after `waitid` reports the node
+process stopped, which the kernel reports once every thread of the process has
+stopped, and it sends `SIGCONT` after the record is complete. No callback runs
+while the record is being written, and each thread's first callback after the
+resume reads the new generation before it counts its edge. A visit before the
+pause saw the old generation and was not counted. A node that has not stopped
+within the supervisor's wait, or has exited, gets no record: the supervisor
+sends `SIGCONT` alone, the pause runs as a plain pause, and the supervisor
+reports it as `not_stopped` or `not_running`.
+
+The park status reply's fourth word is the generation the runtime has seen, so
+the supervisor can tell a reply sent before the resume or before a clear from
+one sent after it. Its fifth word is the last generation that armed a park in
+this process, and flag 4 is set once that park has fired. A clearing record
+leaves both unchanged, so the supervisor can still read whether the park it
+published fired after the clear has ended it.
+
+A forked child drops the page in a `pthread_atfork` child handler, together
+with any park it inherited from the page, and marks its copy of the descriptor
+close-on-exec. It never fires its parent's parked pause and never adopts a
+later record, and an image it `exec`s finds no page and runs without the event
+runtime. It keeps a park armed by command, as before. `tests/page_test.c` runs
+each case on its own node with a real `SIGSTOP` and `SIGCONT`: a record written
+before the runtime starts is adopted at its first callback; a clearing record
+disarms the park; a disarm queued while the node is stopped leaves the record
+published before the resume armed; a forked child of a node with an adopted
+park neither fires it nor adopts a later record; a process the node forked
+before its first callback acknowledges a record and never arms it; an image
+the node `exec`s maps the page and fires the record written before the `exec`;
+and an image that a forked child `exec`s fires nothing. `tests/event_test.c`
+checks that a record whose pid word names another process is marked seen and
+leaves the reply's fifth word and fired flag unchanged.
+
+## Kill rarity and coverage
 
 Kill rarity is evaluated per instrumentation site. Before each callback the runtime
 uses the site's saturating visit count; rarity `r` is eligible only while that
@@ -107,6 +270,19 @@ They cover the process since it started. Module offsets make each crossing's
 hash independent of where the loader placed the module. Slots are chosen by
 address, so which sites share a slot can change with placement. Another 512 KiB
 of bucket bytes holds the levels.
+
+A crossing into bucket 1 is the process's first visit to that slot, so the
+runtime also keeps the site's module offset, or its address when no listed
+module holds it, in a list of new sites. After the control thread answers each
+command it takes the list, releases the callback lock, and writes it through
+`fuzz_json_data` as lines of the form `{"harmony_sites":[S,...]}` of at most
+2,048 bytes, below the SDK device's limit on one JSON write. The list holds at
+most 65,536 sites between two commands; later new sites in that interval are
+dropped. A forked child stops keeping the list, because it has no control
+thread to send it. A runtime started where `/dev/harmony` cannot be opened for
+writing keeps no list, so a process outside a Harmony guest writes no site
+lines. The fault workload counts these lists per action to weight park sites by
+rarity (see the fault workload README).
 
 `tests/language_park_launcher.c` runs a language fixture, parks one of its
 threads at a coverage site, and requires the callback count to grow while the

@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::chain::{Chain, Hit, Point, Shared};
-use crate::guest::{GuestAnswers, GuestChoice, GuestChoices, GuestChooser};
+use crate::guest::{ActionChoice, GuestAnswers, GuestChoices, GuestChooser};
 use crate::history::{FaultHistory, HistoryReceipt};
 use crate::key::{FaultKeys, UNOBSERVED};
 use crate::target::{
@@ -577,9 +577,10 @@ struct LiveTelemetry {
 }
 
 const OBSERVATION_CHECKPOINT_LIMIT: usize = 8 * 1024 * 1024;
+const LINEAR_LINKS: usize = 2;
 const PUBLISH_SPACING_WARMUP: u64 = 64;
 const MAX_PUBLISH_SPACING: usize = 16;
-const OBSERVATION_ATTACHMENT_DOMAIN: &[u8] = b"fault-observations-v1";
+const OBSERVATION_ATTACHMENT_DOMAIN: &[u8] = b"fault-observations-v3";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct CapturedObservations {
@@ -621,7 +622,7 @@ struct Live {
     telemetry: LiveTelemetry,
     cursor: ObservationCursor,
     answers: Arc<GuestAnswers>,
-    choices: Vec<GuestChoice>,
+    choices: Vec<ActionChoice>,
 }
 
 static HOLDERS: AtomicU64 = AtomicU64::new(0);
@@ -631,6 +632,9 @@ thread_local! {
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
     static RETIRED: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
     static JOB_CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static PARENT_REBUILD_RUNS: std::cell::Cell<searcher::search::telemetry::HostRuns> = const {
+        std::cell::Cell::new(searcher::search::telemetry::HostRuns { actions: 0, ns: 0 })
+    };
 }
 
 pub(crate) struct JobCancel;
@@ -671,6 +675,11 @@ impl Drop for Live {
             .unwrap_or_else(|| self.work_counters());
         let _ = RETIRED.try_with(|retired| add_counters(&mut retired.borrow_mut(), counters));
     }
+}
+
+#[must_use]
+pub fn thread_parent_rebuild_runs() -> searcher::search::telemetry::HostRuns {
+    PARENT_REBUILD_RUNS.with(std::cell::Cell::get)
 }
 
 #[must_use]
@@ -762,7 +771,7 @@ pub struct FaultTarget {
     history: FaultHistory,
     observation: FaultObservations,
     action_observations: Vec<FaultObservations>,
-    action_choices: Vec<GuestChoice>,
+    action_choices: Vec<ActionChoice>,
     failed: bool,
     watchdog_cutoffs: u64,
     infrastructure_failure: bool,
@@ -772,6 +781,7 @@ pub struct FaultTarget {
     keys: Option<Arc<FaultKeys>>,
     accumulator: Accumulator,
     observed: Observed,
+    linear: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -843,7 +853,14 @@ impl FaultTarget {
             keys: None,
             accumulator: Accumulator::default(),
             observed: UNOBSERVED,
+            linear: false,
         })
+    }
+
+    #[must_use]
+    pub fn linear(mut self) -> Self {
+        self.linear = true;
+        self
     }
 
     #[must_use]
@@ -913,7 +930,7 @@ impl FaultTarget {
     }
 
     #[must_use]
-    pub fn last_action_choices(&self) -> &[GuestChoice] {
+    pub fn last_action_choices(&self) -> &[ActionChoice] {
         &self.action_choices
     }
 
@@ -1002,11 +1019,13 @@ impl FaultTarget {
         })
     }
 
-    pub fn console_evidence(&self) -> Result<String, String> {
+    pub fn console_since(
+        &self,
+        offset: u64,
+    ) -> Result<consonance_client::session::ConsoleSince, String> {
         with_live(&self.config, |live| {
             live.session
-                .console_tail()
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .console_since(offset)
                 .map_err(|e| e.to_string())
         })
     }
@@ -1109,12 +1128,21 @@ impl FaultTarget {
         let endpoint = self
             .snapshot()?
             .ok_or("a detached run needs a runnable endpoint")?;
+        let receipt = endpoint.history.receipt().clone();
+        with_live(&self.config, |live| Ok(live.chain.hold(&receipt)))?;
         let action_observations = self.action_observations.clone();
         let execution_ticks = self.execution_ticks;
         let guest_horizons_run = self.guest_horizons_run;
         let job = crate::job_observation::take();
         let result = run(self);
         let rewound = self.restore(&endpoint);
+        LIVE.with(|slot| {
+            if let Some(live) = slot.borrow_mut().as_mut()
+                && live.key == self.config.key
+            {
+                live.chain.release_hold();
+            }
+        });
         crate::job_observation::put(job);
         rewound?;
         if self.failed {
@@ -1232,12 +1260,7 @@ impl FaultTarget {
             crate::job_observation::stage(crate::job_observation::RestoreStage::Observation);
             let mut actual = live.observe(FaultStop::Deadline)?;
             if !snapshot.history.is_empty() {
-                actual
-                    .parks
-                    .retain(|park| park.moment > receipt.previous_moment());
-                actual
-                    .park_reads
-                    .retain(|read| read.moment > receipt.previous_moment());
+                actual.keep_parks_after(receipt.previous_moment());
             }
             if actual != snapshot.observation {
                 return Err(
@@ -1410,16 +1433,15 @@ impl FaultTarget {
             return None;
         }
         self.action_observations.clear();
+        let linear = self.linear;
         let result = with_live(&self.config, |live| {
             let before = live.horizons_run;
             let (mut observation, receipt) = live.advance(&self.history, action, kind)?;
+            if linear {
+                live.shed_to(LINEAR_LINKS)?;
+            }
             self.action_choices = std::mem::take(&mut live.choices);
-            observation
-                .parks
-                .retain(|park| park.moment > self.history.receipt().moment());
-            observation
-                .park_reads
-                .retain(|read| read.moment > self.history.receipt().moment());
+            observation.keep_parks_after(self.history.receipt().moment());
             Ok((
                 observation,
                 live.horizons_run.saturating_sub(before),
@@ -1463,8 +1485,7 @@ impl FaultTarget {
                         .saturating_add(u64::from(error.starts_with(WATCHDOG_CUTOFF)));
                     self.infrastructure_failure = error.starts_with(INFRASTRUCTURE_FAILURE);
                     let mut observation = self.observation.clone();
-                    observation.parks.clear();
-                    observation.park_reads.clear();
+                    observation.clear_parks();
                     observation.watchdog_cutoff = error.starts_with(WATCHDOG_CUTOFF);
                     observation.infrastructure_failure = self.infrastructure_failure;
                     self.action_observations.push(observation);
@@ -1545,7 +1566,8 @@ fn resolution_for_stop(
     let service = u16::from_le_bytes(*service);
     let answer = match guest {
         Some(guest) if service == CHOICE_NAMESPACE => {
-            match choice_answer(&guest.answer(vtime.0, payload)?)? {
+            let process = u32::try_from(id.0 >> 32)?;
+            match choice_answer(&guest.answer(vtime.0, process, payload)?)? {
                 Some(label) => ChannelAnswer::data(label.to_vec())?,
                 None => ChannelAnswer::Nominal,
             }
@@ -1592,7 +1614,7 @@ struct ExecutedAction {
     observation: FaultObservations,
     snapshot: Option<(SnapId, u64)>,
     proof: EndpointProof,
-    choices: Vec<GuestChoice>,
+    choices: Vec<ActionChoice>,
 }
 
 struct ObservedEndpoint {
@@ -2034,7 +2056,19 @@ impl Live {
         while self.fit_observation_store(OBSERVATION_CHECKPOINT_LIMIT) {
             let dropped = self.chain.shed(keep);
             if dropped.is_empty() {
+                self.fit_observation_store(OBSERVATION_CHECKPOINT_LIMIT);
                 return Ok(());
+            }
+            self.drop_snapshots(dropped)?;
+        }
+        Ok(())
+    }
+
+    fn shed_to(&mut self, links: usize) -> Result<(), String> {
+        while self.chain.links() > links {
+            let dropped = self.chain.shed(links);
+            if dropped.is_empty() {
+                break;
             }
             self.drop_snapshots(dropped)?;
         }
@@ -2299,12 +2333,7 @@ impl Live {
             return Err("execution endpoint assurance differs from parent history".to_owned());
         }
         self.cursor.begin_action(parent.moment());
-        observation
-            .parks
-            .retain(|park| park.moment > parent.moment());
-        observation
-            .park_reads
-            .retain(|read| read.moment > parent.moment());
+        observation.keep_parks_after(parent.moment());
         let (endpoint, event_history) = match (parent.endpoint(), proof) {
             (
                 FaultEndpointCertificate::KvmWholeState(_),
@@ -2615,6 +2644,15 @@ impl Live {
             decoder,
             &mut stopped,
         );
+        if kind != RunKind::New {
+            let ns = u64::try_from(run_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            PARENT_REBUILD_RUNS.with(|total| {
+                let mut sum = total.get();
+                sum.actions = sum.actions.saturating_add(1);
+                sum.ns = sum.ns.saturating_add(ns);
+                total.set(sum);
+            });
+        }
         if let Some(stop) = stopped {
             if combined_branch {
                 self.telemetry.branches.count += 1;
@@ -2723,6 +2761,10 @@ pub fn snapshot_memory_charge(snapshot: &FaultSnapshot) -> usize {
                         + id.len()
                         + outcome.message.len()
                         + outcome.location.len()
+                        + outcome
+                            .failure_details
+                            .as_ref()
+                            .map_or(0, |details| details.text().len())
                         + size_of::<crate::assertion::AssertionOutcome>()
                 })
                 .sum::<usize>(),
@@ -2747,6 +2789,27 @@ pub fn snapshot_memory_charge(snapshot: &FaultSnapshot) -> usize {
                 .park_reads
                 .capacity()
                 .saturating_mul(size_of::<crate::target::ParkRead>()),
+        )
+        .saturating_add(
+            snapshot
+                .observation
+                .parked_pauses
+                .capacity()
+                .saturating_mul(size_of::<crate::target::ParkedPause>()),
+        )
+        .saturating_add(
+            snapshot
+                .observation
+                .role_pauses
+                .capacity()
+                .saturating_mul(size_of::<crate::target::RolePause>()),
+        )
+        .saturating_add(
+            snapshot
+                .observation
+                .edge_sites
+                .capacity()
+                .saturating_mul(size_of::<crate::target::EdgeSite>()),
         )
 }
 
@@ -2856,6 +2919,7 @@ mod tests {
                 passed: true,
                 failed: false,
                 holds: None,
+                failure_details: None,
             };
             string_bytes += id.len() + outcome.message.len() + outcome.location.len();
             snapshot.observation.assertions.record(id, outcome);
@@ -3041,6 +3105,7 @@ mod tests {
             keys: None,
             accumulator: Accumulator::default(),
             observed: UNOBSERVED,
+            linear: false,
         }
         .with_keys(Arc::new(crate::campaign::fixture_keys()))
     }
@@ -3330,6 +3395,13 @@ mod tests {
 
         fn console_tail(&mut self) -> Result<Vec<u8>, Box<dyn Error>> {
             Ok(Vec::new())
+        }
+
+        fn console_since(
+            &mut self,
+            _offset: u64,
+        ) -> Result<consonance_client::session::ConsoleSince, Box<dyn Error>> {
+            Ok(consonance_client::session::ConsoleSince::default())
         }
 
         fn telemetry_counters(&self) -> Vec<(String, u64)> {
@@ -4164,6 +4236,13 @@ mod tests {
             Ok(Vec::new())
         }
 
+        fn console_since(
+            &mut self,
+            _offset: u64,
+        ) -> Result<consonance_client::session::ConsoleSince, Box<dyn Error>> {
+            Ok(consonance_client::session::ConsoleSince::default())
+        }
+
         fn telemetry_counters(&self) -> Vec<(String, u64)> {
             Vec::new()
         }
@@ -4317,7 +4396,7 @@ mod tests {
         (live, resolutions)
     }
 
-    fn advance_each(live: &mut Live, actions: &[FaultAction]) -> Vec<Vec<GuestChoice>> {
+    fn advance_each(live: &mut Live, actions: &[FaultAction]) -> Vec<Vec<ActionChoice>> {
         let mut history = FaultHistory::genesis(live.chain.provenance(0).unwrap().clone()).unwrap();
         actions
             .iter()
@@ -4364,6 +4443,7 @@ mod tests {
                 let answer = expected
                     .answer(
                         resolution.vtime.0,
+                        0,
                         &DecisionSession::choice_question(asked, resolution.vtime.0),
                     )
                     .unwrap();
@@ -4993,10 +5073,14 @@ mod tests {
 
     const FOLDING: &str = "tier = \"min(highest(ticks), 15)\"\n";
 
-    fn ticks_event(ticks: u64) -> consonance_client::session::SdkEvent {
+    fn register_event(register: u32, value: u64) -> consonance_client::session::SdkEvent {
         let mut bytes = vec![0];
-        bytes.extend_from_slice(&ticks.to_le_bytes());
-        (0, (2 << 24) | process_proto::registers::TICKS, bytes)
+        bytes.extend_from_slice(&value.to_le_bytes());
+        (0, (2 << 24) | register, bytes)
+    }
+
+    fn ticks_event(ticks: u64) -> consonance_client::session::SdkEvent {
+        register_event(process_proto::registers::TICKS, ticks)
     }
 
     fn scripted_batches_live(batches: Vec<Vec<consonance_client::session::SdkEvent>>) -> Live {
@@ -5068,6 +5152,118 @@ mod tests {
                 selector: searcher::search::archive::SelectorAccounting::default(),
             },
         )
+    }
+
+    #[test]
+    fn the_restore_after_a_detached_run_under_store_pressure_rebuilds_nothing() {
+        use consonance_client::cache::LocalIndex;
+        for index in [
+            LocalIndex::new(4096),
+            LocalIndex::new(4096).with_store_floor(4096),
+        ] {
+            restore_after_detached_run_under_pressure(&Arc::new(index));
+        }
+    }
+
+    fn restore_after_detached_run_under_pressure(
+        index: &Arc<consonance_client::cache::LocalIndex>,
+    ) {
+        let _fixture = ResidencyFixture;
+        RESIDENCY_QUERIES.with(|slot| *slot.borrow_mut() = Some(ResidencyQueries::default()));
+        let action: FaultAction = FaultOperation::Wait(std::num::NonZeroU16::MIN).into();
+        let (mut target, _) = keyed_target(FOLDING);
+        let mut live = scripted_runs_live(&[1; 32]);
+        live.chain = Chain::new(
+            Point {
+                snap: SnapId(1),
+                moment: 0,
+            },
+            Some(Shared {
+                index: Arc::clone(index) as Arc<dyn CacheIndex>,
+                namespace: Namespace::exact(&[b"held-endpoint"]),
+            }),
+        );
+        live.chain.certify(0, fixture_genesis()).unwrap();
+        LIVE.with(|slot| *slot.borrow_mut() = Some(live));
+        for _ in 0..3 {
+            target.apply_and_snapshot(action).unwrap().unwrap();
+        }
+        let endpoint = target.snapshot().unwrap().unwrap();
+        let before = thread_parent_rebuild_runs();
+        let links = target
+            .run_detached(|target| {
+                for _ in 0..3 {
+                    target.apply(action);
+                }
+                LIVE.with(|slot| slot.borrow().as_ref().unwrap().chain.links())
+            })
+            .unwrap();
+        let after = thread_parent_rebuild_runs();
+        assert_eq!(links, 3);
+        assert_eq!(after.actions - before.actions, 0);
+        assert_eq!(target.history.receipt(), endpoint.history.receipt());
+    }
+
+    #[test]
+    fn a_linear_replay_drops_all_but_two_links_and_reaches_the_same_endpoint() {
+        let action: FaultAction = FaultOperation::Wait(std::num::NonZeroU16::MIN).into();
+        let actions = crate::chain::CHAIN_LIMIT + 4;
+        let run = |linear: bool| {
+            let (target, _) = keyed_target(FOLDING);
+            let mut target = if linear { target.linear() } else { target };
+            LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_runs_live(&vec![1; actions])));
+            let mut most = 0;
+            for _ in 0..actions {
+                target.apply_replayed(action);
+                assert!(!target.failed());
+                most = most.max(LIVE.with(|slot| slot.borrow().as_ref().unwrap().chain.links()));
+            }
+            let evictions = LIVE.with(|slot| slot.borrow().as_ref().unwrap().telemetry.evictions);
+            let ended = (
+                most,
+                evictions,
+                target.history.receipt().clone(),
+                target.observation().clone(),
+                target.state_hash_current().unwrap(),
+            );
+            LIVE.with(|slot| slot.borrow_mut().take());
+            ended
+        };
+        let (kept, dropped, receipt, observation, hash) = run(true);
+        let (grown, _, unshed_receipt, unshed_observation, unshed_hash) = run(false);
+        assert_eq!(kept, LINEAR_LINKS);
+        assert_eq!(dropped, (actions + 1 - LINEAR_LINKS) as u64);
+        assert!(grown > LINEAR_LINKS);
+        assert_eq!(receipt, unshed_receipt);
+        assert_eq!(observation, unshed_observation);
+        assert_eq!(hash, unshed_hash);
+    }
+
+    #[test]
+    fn a_detached_run_that_loses_the_held_endpoint_restores_it_by_rebuilding() {
+        let action: FaultAction = FaultOperation::Wait(std::num::NonZeroU16::MIN).into();
+        let (mut target, _) = keyed_target(FOLDING);
+        LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_runs_live(&[1; 16])));
+        for _ in 0..3 {
+            target.apply_and_snapshot(action).unwrap().unwrap();
+        }
+        let endpoint = target.snapshot().unwrap().unwrap();
+        let before = thread_parent_rebuild_runs();
+        target
+            .run_detached(|target| {
+                target.apply(action);
+                LIVE.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let live = slot.as_mut().unwrap();
+                    let dropped = live.chain.truncate(2);
+                    live.drop_snapshots(dropped).unwrap();
+                });
+            })
+            .unwrap();
+        let after = thread_parent_rebuild_runs();
+        assert_eq!(after.actions - before.actions, 2);
+        assert_eq!(target.history.receipt(), endpoint.history.receipt());
+        assert_eq!(*target.accumulator(), endpoint.accumulator);
     }
 
     #[test]
@@ -5187,14 +5383,64 @@ mod tests {
     }
 
     #[test]
+    fn a_parked_pause_runs_as_a_plain_pause_on_a_node_not_ready_at_its_parent() {
+        let ticks = std::num::NonZeroU16::new(4).unwrap();
+        let parked = FaultAction::from(FaultOperation::PauseParked {
+            node: 0,
+            edges: 1,
+            hold_us: 1,
+            ticks,
+            target: None,
+        });
+        let wait: FaultAction = FaultOperation::Wait(std::num::NonZeroU16::MIN).into();
+        let readying = || {
+            let mut ready = vec![0];
+            ready.extend_from_slice(&1_u64.to_le_bytes());
+            vec![
+                ticks_event(1),
+                (0, (2 << 24) | process_proto::registers::EVENT_READY, ready),
+            ]
+        };
+        let (mut target, _) = keyed_target(FOLDING);
+        LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_batches_live(vec![readying()])));
+        let root = target.snapshot().unwrap().unwrap();
+        let readied = target.apply_and_snapshot(wait).unwrap().unwrap();
+        assert_eq!(root.observation.event_ready, 0);
+        assert_eq!(readied.observation.event_ready, 1);
+        let certificates = readied.history.certificates();
+        let unparked = FaultAction::from(FaultOperation::Pause(0, ticks));
+        for (replay, expected) in [(&[][..], unparked), (&[wait][..], parked)] {
+            let mut batches: Vec<_> = replay.iter().map(|_| readying()).collect();
+            batches.push(vec![ticks_event(2)]);
+            let (mut target, _) = keyed_target(FOLDING);
+            LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_batches_live(batches)));
+            let result = crate::campaign::execute_job(
+                &crate::campaign::fixture_run(),
+                &mut target,
+                &root,
+                replay,
+                &certificates[certificates.len() - replay.len()..],
+                crate::archive::FaultMilestones::default(),
+                &[parked],
+                searcher::search::rollout::RolloutStop::new(false),
+                None,
+            )
+            .unwrap();
+            let executed: Vec<_> = result.actions.iter().map(|action| action.action).collect();
+            assert_eq!(executed, [expected]);
+        }
+        LIVE.with(|slot| slot.borrow_mut().take());
+    }
+
+    #[test]
     fn a_rejected_endpoint_is_a_doomed_terminal_whose_coverage_and_findings_still_count() {
         use searcher::search::rollout::ExecutionDisposition;
         let request = crate::key::KeyRequest {
             strategy: Some(
-                "reject = \"ticks >= 4\"\n[[stage]]\nname = \"closed\"\ngoal = \"r5 > 0\"\n[[stage]]\nname = \"open\"\ngoal = \"false\"\n"
+                "reject = \"ticks >= 4\"\n[[stage]]\nname = \"closed\"\ngoal = \"open_seen > 0\"\n[[stage]]\nname = \"open\"\ngoal = \"false\"\n"
                     .to_owned(),
             ),
-            facts: BTreeMap::from([("r5".to_owned(), vec!["opened".to_owned()])]),
+            facts: BTreeMap::from([("open_seen".to_owned(), vec!["opened".to_owned()])]),
         };
         let keys = Arc::new(FaultKeys::requested(&request, 3).unwrap());
         let action: FaultAction = FaultOperation::Wait(std::num::NonZeroU16::MIN).into();
@@ -5318,6 +5564,72 @@ mod tests {
             assert_eq!(record["outcome"], outcome);
             assert_eq!(record["settle_actions"], u64::from(!doomed));
         }
+    }
+
+    #[test]
+    fn a_settle_whose_recovery_stays_pending_reports_the_ready_property_after_its_window() {
+        use process_proto::registers::{ALIVE, FAULTS_IN_FORCE, RECOVERY_PENDING};
+        const READY: &str = "workload becomes ready within 30 seconds after faults end";
+        let waits = 65;
+        let mut batches: Vec<Vec<consonance_client::session::SdkEvent>> = (1..=waits + 2)
+            .map(|ticks| vec![ticks_event(ticks)])
+            .collect();
+        batches[0].extend([
+            register_event(ALIVE, 1),
+            register_event(FAULTS_IN_FORCE, 0),
+            register_event(RECOVERY_PENDING, 1),
+        ]);
+        batches.last_mut().unwrap().push((
+            0,
+            0,
+            format!(
+                r#"{{"antithesis_assert":{{"id":"{READY}","assert_type":"always","must_hit":false,"hit":true,"condition":false}}}}"#
+            )
+            .into_bytes(),
+        ));
+        let (mut target, _) = keyed_target(FOLDING);
+        let mut live = hashed_live([17; 32]);
+        live.session = Box::new(TimedOutRestore {
+            scripted: Some(ScriptedRuns {
+                batches,
+                ..ScriptedRuns::default()
+            }),
+            run_hashes: Some(vec![[17; 32]; 4 * waits as usize]),
+            ..fixture_session()
+        });
+        LIVE.with(|slot| *slot.borrow_mut() = Some(live));
+        let origin = target.snapshot().unwrap().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let policy = crate::campaign::settle::SettlePolicy {
+            record: directory.path().join("settle.jsonl"),
+            heal: None,
+        };
+        let result = crate::campaign::execute_job(
+            &crate::campaign::fixture_run(),
+            &mut target,
+            &origin,
+            &[],
+            &[],
+            crate::archive::FaultMilestones::default(),
+            &[FaultOperation::Wait(std::num::NonZeroU16::MIN).into()],
+            searcher::search::rollout::RolloutStop::new(false),
+            Some(&policy),
+        )
+        .unwrap();
+        LIVE.with(|slot| slot.borrow_mut().take());
+        let record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&policy.record).unwrap()).unwrap();
+        let end = u64::from(crate::campaign::settle::END_TICKS);
+        let wait = u64::from(crate::campaign::settle::WAIT_TICKS);
+        assert_eq!(record["outcome"], "bug");
+        assert_eq!(record["violations"], serde_json::json!([READY]));
+        assert_eq!(record["ready_after_ticks"], serde_json::Value::Null);
+        assert_eq!(record["recovery_pending_after_settle"], true);
+        assert_eq!(record["settle_actions"], waits + 1);
+        assert_eq!(record["settle_ticks"], end + waits * wait);
+        assert!(waits * wait > 3_000);
+        assert_eq!(result.actions.len(), 2 + waits as usize);
+        assert!(result.actions.last().unwrap().outcome.objective_reached);
     }
 
     #[test]
@@ -8589,7 +8901,7 @@ mod tests {
                     edges: 13,
                     hold: Span(7_000_000),
                     target: ParkTarget::new(8, 16),
-                    from_arm: false,
+                    at_resume: false,
                 },
                 moment(6),
                 moment(10),

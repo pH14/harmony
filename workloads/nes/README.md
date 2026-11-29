@@ -227,7 +227,7 @@ with its length in front. A restore checks the declared length against the
 core's state size before it decompresses. The archive charges the compressed
 length plus the snapshot record, so a memory budget keeps more snapshots
 resident and replays fewer evicted parents. The SMB state of 12,912 bytes
-compresses about seven times. The Metroid state of 21,118 bytes, which includes
+compresses about seven times. The Metroid state of 21,182 bytes, which includes
 8 KiB of cartridge RAM, compresses to about 9 KB. Compression takes about 10 µs
 and decompression about 6 µs, against about 105 µs for one emulated frame.
 Super Tilt Bro keeps a live handle for the current state and exports
@@ -455,7 +455,10 @@ saved states start a new search under this build's key, through
 section). The two are exclusive, and neither allows campaign verification.
 `checkpoint_on_stall` writes a checkpoint and a `stalls.jsonl` line under
 `checkpoints/` each time the leading tier starts to lose draw weight
-(`CheckpointPlan::on_stall`).
+(`CheckpointPlan::on_stall`). The newest two tier, stall and interval checkpoints
+stay on disk with every milestone checkpoint. The snapshots only deleted
+checkpoints listed become holes in `snapshots.store` on a Linux filesystem that
+supports hole punching; the file's length still grows.
 `nes-eval` keeps the existing game dispatch and option validation. Dedicated workload binaries can reuse the same
 protocol and validation machinery without copying the evaluation loop.
 

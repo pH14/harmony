@@ -103,9 +103,11 @@ The faults package also accepts `setup`, `ready`, `workload`, `check`, `command`
 `exclude_faults` lists fault kinds the search never draws, for example
 `exclude_faults = ["disk_corrupt", "power_loss_all"]`; the
 [faults README](../workloads/faults/README.md#actions) lists the
-names. `resume_park = [SITE, ...]` follows every drawn pause with a park on the
-resumed node, aimed at one of the sites, and `resume_park = []` with a park at
-any edge; the faults README describes it. Lifecycle commands and node/hook commands are
+names. `resume_park = [SITE, ...]` draws each pause of a node with park
+instrumentation as a parked pause, one action whose park counts from the
+resume and is aimed at one of the sites, and `resume_park = []` aims the park
+at any edge; the host then adds a `park-page` line to the supervisor bundle.
+The [faults README](../workloads/faults/README.md#actions) describes it. Lifecycle commands and node/hook commands are
 argument arrays; an explicit shell is required for shell syntax. Nodes, lifecycle
 commands and hooks compile into a supervisor bundle. Omit them to use the image's
 bundle. Services share the image filesystem. See the
@@ -461,7 +463,11 @@ an interrupted run. A completed search also records the selected checkpoint's
 SHA-256 in its manifest and refuses changed checkpoint bytes, even when they
 remain valid for the same workload. The selected journal digest is carried to
 the searcher and compared with the checkpoint bytes it actually opens, closing
-the gap between selection and resume. Both NES and faults resume compare the
+the gap between selection and resume. A continuation hard-links each recorded
+artifact (such as the kernel and initramfs) from its parent run after checking
+its digest, and copies it when the link fails, so a chain of resumed chunks
+stores the artifacts once on one file system and each chunk stays readable
+after its parent is deleted. Both NES and faults resume compare the
 selected checkpoint with the manifest already verified at command start; a
 replacement manifest cannot authorize a later checkpoint swap.
 
@@ -750,21 +756,30 @@ including when package code is called without the frontend. Linux worker reexec
 uses the sealed image through `/proc/self/exe`, so a mutable pathname cannot
 replace the worker executable. If the host cannot provide its strict identity,
 recording and replay fail closed.
-Faults replay, branching and search from a branch also compare the saved
-`report.json` or `run.json` outcome with its manifest copy before using that
-evidence. Replay and branch selection use that verified manifest copy, even
-if a source outcome file changes later. Search resume restores its
-checkpoint and does not read `report.json`;
-an interrupted report write does not invalidate an earlier checkpoint.
-Resume passes the manifest's copy of the earlier report to the package, which
-carries the replay results of inherited findings from it instead of replaying
-them. It replays an inherited finding when there is no readable copy, or when
-the copy holds no replay result for it because that replay returned an error.
-Faults `show`, `--timeline` and report-backed `--logs` display the manifest's
-saved outcome, so later edits to an outcome file cannot change the displayed
-recording. Command runs with a saved serial digest check it before displaying
-`--logs`; a completed command without one refuses display. Other raw console
-and terminal logs remain diagnostic output. A supervised recording always uses
+A faults manifest names its outcome file, `report.json` or `run.json`, and
+the SHA-256 of its bytes; it holds no copy of the outcome. Every reader of the
+outcome (replay, branching, search from a branch, `show`, `--timeline`,
+report-backed `--logs` and `harmony diff`) reads the file and refuses it
+("recorded report.json has changed") when its digest differs. It also refuses
+a manifest that names any other file, and a `report.json` whose format this
+build does not decode, so a later edit cannot change the evidence or the
+displayed recording. Search resume is the exception: it restores its
+checkpoint and reads the report only as a hint, so an interrupted report
+write does not invalidate an earlier checkpoint. The checkpoint holds the
+findings; resume passes the earlier report to the package only when it
+matches its digest and decodes, and the package carries the replay results of
+inherited findings from it instead of replaying them. It replays an inherited
+finding when there is no such report, or when the report holds no replay
+result for that finding because that replay returned an error. A finding's
+per-step timeline is in its own `bug-N-timeline.json`, which the report names
+with its SHA-256. Every reader of a search report, including `show` and
+`harmony diff`, checks each finding's timeline file and refuses it by path when
+it is missing or changed. Resume hard-links a carried finding's timeline and
+unchanged `bug-N.json` from the earlier chunk, and replays the finding again
+when that timeline is missing or changed. Command runs
+with a saved serial digest check it before displaying `--logs`; a completed
+command without one refuses display. Other raw console and terminal logs
+remain diagnostic output. A supervised recording always uses
 its saved action-boundary console; a stray `serial.log` cannot replace it.
 After a faults package returns, completion compares the saved report with the
 in-memory result before recording its outcome. A replaced or missing report

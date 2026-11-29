@@ -128,7 +128,7 @@ check timeout and the time left to 30 seconds by the quiet time passed at
 spawn. An answer can therefore count up to one check timeout plus the check's
 setup time after the 30 seconds. The
 harness kit writes it only for an adapter that reports applied
-indexes, today rqlite's, retrying each pinned read until the bound has passed
+indexes, retrying each pinned read until the bound has passed
 and leaving out a node whose applied index still rises
 (see `workloads/harness/README.md`).
 
@@ -228,7 +228,7 @@ The faults workload owns the semantic fault policy and composes its optional C
 instrumentation runtime with `libvoidstar`. The supervisor consumes only the
 generic process actions and event protocol and does not depend on that workload.
 
-`bundle`, `disk`, `reconcile`, `recovery`, and `supervise` are portable library
+`bundle`, `disk`, `page`, `reconcile`, `recovery`, and `supervise` are portable library
 modules. Linux block-device wiring lives in the Linux-only `blockdev` module,
 and process wiring is isolated to the binary. The
 standalone crate can be checked on a development host with:
@@ -238,7 +238,8 @@ cargo test --manifest-path consonance/harmony-linux/supervisor/Cargo.toml
 cargo clippy --manifest-path consonance/harmony-linux/supervisor/Cargo.toml --all-targets -- -D warnings
 ```
 
-Miri covers the portable parsing, reconciliation, and write-log replay modules.
+Miri covers the portable parsing, reconciliation, write-log replay and park
+page protocol modules; the park page's `memfd` mapping test runs natively.
 The device-mapper and block-device ioctls in `blockdev` need a guest kernel and
 run only in guest executions. Process integration
 tests run natively: Miri cannot execute the credential, spawn, and wait syscalls.
@@ -247,6 +248,150 @@ probes alongside running nodes; the OCI fixture checks guest credentials. Linux
 event-channel socket regressions run natively because the pinned Miri interpreter
 does not support their nonblocking ioctl. Descriptor duplication and ownership
 remain covered under Miri.
+
+## Parked pause
+
+A parked pause (ours) is a pause followed by a park on the same node that
+counts from the resume. The host sends it as two standing windows: the pause,
+and an event-park window with the at-resume flag that is open when the pause
+closes. An at-resume park is never armed over the event channel, at its
+window's start or at a node restart. When a pause closes while an at-resume
+park window is open on that node, including one that opens at the same step,
+the supervisor emits `ContParked`: it writes the park record to the node's
+park page and then sends `SIGCONT`. At the park window's end, if it wrote that
+record, it emits `ClearParked`, which writes a record with zero edges to the
+page; a restart drops the park with the process and its page. The page is the
+only way an at-resume park ends. A disarm on the event channel can sit unread
+in a stopped node's socket until after the next resume, by which time the page
+can hold the next parked pause's record, so the runtime ignores a channel
+disarm while its park came from the page.
+
+The page exists only when the bundle has a `park-page` line, which takes no
+words and appears at most once. With it, every node start creates a one-page
+`memfd` (`page::PageMapping`), passes it in `HARMONY_EVENT_PAGE_FD`, and keeps
+the mapping for the life of that process. Before the node starts, the
+supervisor seals the `memfd` against shrinking, growing, `write` calls, new
+writable mappings and further seals (`F_SEAL_FUTURE_WRITE` with the rest), so
+the node's copy of the descriptor can only map the page for reading, while the
+supervisor's own writable mapping, made before the seals, keeps working. A
+node without the line runs the event protocol alone, with no page. An at-resume park that reaches a node
+without a page fails the run. The write order (odd generation, fields, then the
+next even generation with release ordering) and the matching read live in
+`page::ParkPage` over plain atomics, so Miri runs a concurrent writer and
+reader over ordinary memory; the mapping is a thin Linux wrapper. The runtime
+side, and why the first visit after the resume counts, are in
+`workloads/faults/runtime/README.md`.
+
+Right after each spawn, before any record, the supervisor writes the node's pid
+into the page's sixth word. The runtime arms a record only in the process with
+that pid, so a node whose instrumented process is not the spawned process, such
+as a wrapper that forks the server instead of `exec`ing it, never adopts a
+record, and its parked pauses run as plain pauses. The runtime compares bare
+pid numbers, so a server in its own pid namespace whose pid there equals the
+spawned pid does adopt the record. A node chain that `exec`s through to its
+server keeps the pid.
+
+`ContParked` writes the record only once the node has stopped. A
+process-directed `SIGSTOP` marks one thread, and the node's other threads can
+run user code until the group stop takes effect, so a record written earlier
+could reach a thread that is still running. `process::await_child_stop` calls
+`waitid(P_PID, WSTOPPED | WEXITED | WNOHANG | WNOWAIT)` on the node's pid up to
+51 times, sleeping 1 ms with `std::thread::sleep` between calls, so it waits
+50 ms at most. The kernel reports the stop once every thread of the process has
+stopped, and `WNOWAIT` leaves the state waitable, so the supervisor's own
+reaping is unchanged. If the node has stopped, the supervisor writes the
+record and then sends `SIGCONT`. If it is still running after the last call,
+or has exited, the supervisor sends `SIGCONT` without a record, and the pause
+runs as a plain pause.
+
+The sleeps are `nanosleep` calls, which Linux measures on the guest's
+monotonic clock, the same clock the poll loop's 10 ms tick sleeps on. In a
+Consonance guest that clock is virtual time (`docs/DETERMINISM.md`): it
+advances at normalized machine events, never from host wall time, and a timer
+fires at the first event boundary that reaches its deadline. A replay of an
+execution runs the same guest events with the same deadlines, so each `waitid`
+call sees the same node state, and the wait ends at the same call with the
+same result.
+
+After the write the supervisor treats the park as in effect, as it does after a
+command arm. The park status reply carries the page generation the runtime has
+adopted, and the supervisor ignores a reply that shows the park neither armed
+nor holding until that generation reaches the one it wrote, so a status reply
+sent before the resume cannot end the park. The same check applies to a clear:
+the park stays in effect until a reply has seen the clearing record and shows
+the park neither armed nor holding. The reply also carries the last generation
+that armed a park in the node and whether that park fired; a reply counts for
+the parked pause only when that generation is the one the supervisor wrote, so
+an earlier pause's fire is never credited to a later one.
+
+Each parked pause ends with one SDK line from the supervisor,
+`{"harmony_parked_pause":{"node":N,"outcome":"O"}}`, written to the same
+`sdk.jsonl` sink as the node exit record, at the end of the poll in which the
+outcome is known. The outcomes are:
+
+- `fired`: the park adopted from the record fired.
+- `expired`: the runtime armed the record and the park ended without firing.
+- `unadopted`: the record was written and no reply ever showed it armed, as
+  for a node whose process is not the spawned pid.
+- `cleared_in_batch`: the clearing record was written in the same poll as the
+  park record, so the park window ended at the resume.
+- `not_stopped`: the node had not stopped within the wait, and no record was
+  written.
+- `not_running`: the node had exited or had no process, and no record was
+  written.
+- `retired`: the supervisor stopped following the park before it ended,
+  because the node was restarted or killed or its event channel failed, and no
+  reply had shown it fired.
+
+The precedence is `fired`, then `cleared_in_batch`, then `expired`, then
+`unadopted`. A later record on the same node ends the earlier park with its
+outcome. A parked pause still open when the execution stops writes no line.
+The faults host keeps these lines with the observation in which they arrived
+and counts them by outcome in the archive report's `parked_pauses` map
+(`workloads/faults/README.md`).
+
+## Role pause
+
+A bundle line `role <command...>` names a command that prints the name of one
+node, such as the node that leads. It appears at most once. A standing pause
+window whose target is the reserved node id `ROLE_NODE` (`u16::MAX - 1`) is a
+role pause (ours): the node is resolved inside the guest when the window
+opens, by running that command, and the pause goes to the node it names.
+`role::RoleWindows` holds each role pause's answer, keyed by the pause
+window's start, and rewrites the standing answer before `Supervisor::poll`
+sees it, so the reconciler only ever sees node indices. A role pause window can
+be longer than the pause length it carries: the host opens it a lead ahead of
+the drawn pause so the answer can arrive first. A resolved pause starts at the
+later of its window's end minus that length and the moment of the poll that
+resolved it, so an answer inside the lead leaves the drawn length intact and
+catch-up steps across earlier edges see no pause. It ends where the standing
+answer now ends it, so an `EndFaults` that shortens it keeps its answer. An at-resume park
+window on `ROLE_NODE` follows the one pause whose drawn end is where the park
+starts, so a parked pause parks the node it paused even after leadership has
+moved.
+
+The command starts in the first poll whose moment lies inside the pause window,
+with its stdout sent to an unnamed temporary file in `/run/harmony/supervisor`,
+and runs in its own process group. Its exit is read before each standing poll,
+so an answer counts only when the command had exited before a poll whose moment
+is still inside the window. An answer that arrives after the lead shortens the
+pause by the time past it. When the answer is taken, or the
+window ends or leaves the standing answer first, the command's whole process
+group and the command itself are killed, so no helper in its group outlives its
+pause. The first line of its output names the node: it must end within the first
+4 KiB, be valid UTF-8 and, trimmed, be a node name the bundle declares. When the
+command does not start, exits nonzero, prints no declared name, is still running
+when the window ends, or the bundle has no `role` line, the role pause is
+unresolved: its pause and park windows are dropped, so the action runs as a wait
+of the same length. A role pause whose window has ended before any poll could
+ask is unresolved too, and one command runs at a time, so a role pause that
+opens while another is being resolved waits for it. A park that two role pauses
+could own, including one whose pause ended before any poll saw it, is dropped.
+Each role pause writes one SDK line when it resolves,
+`{"harmony_role_pause":{"node":N}}`, or `{"harmony_role_pause":{"node":null}}`
+when it is unresolved. The command runs in the deterministic guest, so a replay
+asks the same nodes at the same virtual times, gets the same answers, and
+resolves the same node or the same no-op.
 
 ## Node disks
 
@@ -262,7 +407,12 @@ supervisor builds each disk before the setup command runs:
    `CONFIG_BLK_DEV_RAM_COUNT=16` and `CONFIG_BLK_DEV_RAM_SIZE=1048576`.
 2. A `dm-log-writes` device named `harmony-log-<node>-<generation>` writes
    through to the data disk and logs every completed write, flush, FUA write and
-   discard, with the flags of each.
+   discard, with the flags of each. The kernel logs FUA writes and marks when
+   they complete, and holds a copy of every other write until the next flush,
+   which logs the held writes in completion order ahead of itself. A kernel
+   thread writes queued entries to the log in order. When the target is torn
+   down, it queues the held writes ahead of every entry not yet written, then
+   its end mark.
 3. A linear device named `harmony-disk-<node>-<generation>` maps the whole log
    device. The filesystem lives on this device, and disk fault windows swap its
    table.
@@ -274,33 +424,104 @@ A power-loss window (`PowerLoss { choice }` in `process-proto`) kills its node
 as a kill window does and keeps it down until a later restart window. It then
 cuts the disk:
 
-1. It suspends both devices without flushing or freezing the filesystem and
-   swaps in `error` tables. Unwritten page cache never reaches the data disk,
-   and the old `dm-log-writes` target writes its end mark.
+1. It suspends the log device without flushing or freezing the filesystem,
+   so no write reaches the log after the moment of the cut, and waits for a
+   compaction's fold still running on that disk. It then adds a
+   `harmony-drain` mark to the log and waits until the entry headers,
+   followed from the start of the log, end at that mark in the last allocated
+   sector. No entry is then still queued when the target is torn down. It
+   then swaps an `error` table under the log device and then under the
+   disk device. Unwritten page cache never reaches the data disk, and the old
+   `dm-log-writes` target writes its end mark.
 2. It detaches the mount and requests deferred device removals, so other
    nodes' mount namespaces can let go of the old filesystem later.
-3. It reads the log ([`disk`](src/disk.rs)). Every write before the last flush
-   and every FUA write is kept. Of the other writes after that flush, a prefix
-   in log order is kept: its length is the choice, mixed with the node index,
-   modulo the number of such writes plus one. A choice of zero keeps none.
+3. It reads the log ([`disk`](src/disk.rs)) and drops the drain mark. Every
+   write before the last flush and every FUA write is kept. Of the other writes
+   after that flush, a prefix in log order is kept: its length is the choice,
+   mixed with the node index, modulo the number of such writes plus one. A
+   choice of zero keeps none.
 4. It applies the kept writes to the replay base, which then holds the disk as
    it would be after the power cut, and copies the base back over every range a
    dropped write touched. The data disk then equals the base.
 5. It zeroes and discards the log, attaches new devices under the next
    generation's names, and remounts. ext4 replays its journal on mount.
 
+Every 100 poll ticks the supervisor reads the status of each disk's
+`dm-log-writes` device. A poll tick sleeps 10 ms of guest time and then does
+its work, so the checks are at least a guest second apart; with three database
+nodes they were about 4 guest seconds apart.
+When a disk with no error or stall window open has logged 64 MiB or more, the
+supervisor compacts its log:
+
+1. It suspends the disk device without flushing, so no write is in flight,
+   waits for the drain mark as a cut does, and swaps a linear table onto the
+   data disk under the log device. The old `dm-log-writes` target logs the
+   writes waiting for a flush and its end mark.
+2. It copies the log into its own memory in 1 MiB reads up to the end mark,
+   discarding each range of the log RAM disk once copied, loads a new
+   `dm-log-writes` table and resumes the disk. The disk is suspended only for
+   these steps.
+3. A thread of its own folds the copy: it applies to the replay base every
+   entry up to the last flush and the FUA writes and marks after it, keeps the
+   writes still waiting for a flush and their data, drops the end mark, and
+   keeps the extents of the applied plain writes after the format mark for
+   corruption draws. The poll loop goes on meanwhile, and other disks fold in
+   their own threads. A cut on that disk waits for the fold with the log
+   device suspended. If the new log reaches 64 MiB before the fold ends, the
+   next compaction suspends the disk and waits for the fold before it waits
+   for the drain mark, so a workload that logs faster than the supervisor
+   folds is held back.
+
+The supervisor checks the logs after it applies a tick's actions, so a cut
+never waits for a fold that started in the same tick. It logs a compaction at
+the first check after the fold ends, or, when a cut waited for
+the fold, at the first check after that cut; an execution that ends first does
+not log it. A fold that fails ends the execution with an infrastructure error
+when the supervisor collects it, at a check or at a cut.
+
+Waiting for a drain mark and reading a log walk the entry headers through 1
+MiB reads. The drain check reads the drain mark directly, then walks the
+headers only once the mark is in the last allocated sector, so every read of
+the walk comes after the kernel logged the entries before the mark.
+
+A later cut or compaction puts the kept writes after the new log's FUA writes
+and marks that come before its first flush or first other write, where the
+kernel would have logged them in one log. A power loss, a remount or a
+corruption draw then sees the entries one uncompacted log would hold, in the
+same order, and reaches the same disk bytes, kept prefix and flipped bit.
+
 A log that fills its RAM disk stops logging and has no end mark; the supervisor
-reports that as an infrastructure error. A power-loss window for a node without
-a disk acts as a kill. Every disk and log page lives in guest memory, so each
-disk can cost up to twice its size plus the writes since the last power loss;
-raise the guest RAM (`ram_mib`) to match. A guest that runs out of memory
-ends the execution: the supervisor reads the `oom_kill` counter in
-`/proc/vmstat` whenever a node exits and once a second, and reports the first
-kernel OOM kill as an infrastructure error. The guest kernels charge one
-execution tick for each page-allocation retry, so an allocation that reclaim
-cannot satisfy still lets timers fire and the OOM killer run. The OCI runtime
-allows the container every block device and `/dev/mapper/control`; the
-supervisor creates the device nodes itself.
+reports that as an infrastructure error at the next cut or compaction. A
+power-loss window for a node without a disk acts as a kill. Every disk and log
+page lives in guest memory. Each disk can cost its size for the data disk, its
+size for the replay base, the log, the writes since the last flush, and 16
+bytes of supervisor memory for each plain write applied by a compaction since
+the format mark or the last cut. The kernel holds the writes since the last
+flush; after a compaction the supervisor holds those that were waiting. While a
+fold runs, the supervisor holds the copied log in place of the log RAM disk,
+and the new log fills beside it; a disk has at most one fold running. Each
+waiting write the fold keeps is held twice: once in the copied log or the
+supervisor's previous copy, and once in the new copy.
+
+The log holds what was logged since the last cut or compaction. The supervisor
+bounds one part of it: once it starts polling, it compacts a disk with no error
+or stall window open as soon as a check finds 64 MiB or more allocated in the
+log. The rest depends on the workload, and the supervisor does not bound it:
+everything logged before polling starts (the setup command and node startup),
+what the kernel queues for the log between the last check below 64 MiB and the
+teardown (a flush queues every write held for it), the writes still waiting for
+a flush that the teardown logs, and everything logged while a stall window is
+open. Raise the guest RAM (`ram_mib`) to match.
+A guest that runs out of memory ends the execution: the supervisor reads the
+`oom_kill` counter in `/proc/vmstat` whenever a node exits and every 100 poll
+ticks, and reports the first kernel OOM kill as an infrastructure error. A
+structured supervisor sets its own `oom_score_adj` to -1000 and that of every
+process it starts back to 0, so the OOM killer picks another process, never the
+supervisor, which holds the copied logs while folds run. The guest
+kernels charge one execution tick for each page-allocation retry, so an
+allocation that reclaim cannot satisfy still lets timers fire and the OOM
+killer run. The OCI runtime allows the container every block device and
+`/dev/mapper/control`; the supervisor creates the device nodes itself.
 
 ### Disk faults
 

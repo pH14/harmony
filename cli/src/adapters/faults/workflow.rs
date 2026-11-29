@@ -130,6 +130,7 @@ fn prepare_faults(c: &Config) -> Result<(Artifacts, String, FaultVocabulary)> {
         c.image.as_deref().ok_or("application image missing")?,
         &base,
         generated.as_deref(),
+        c.resume_park.is_some(),
         super::execution_mode(c.backend),
     )?;
     Ok((
@@ -226,6 +227,7 @@ fn configured_vocabulary(vocabulary: FaultVocabulary, c: &Config) -> Result<Faul
         .excluding(&c.exclude_faults)
         .with_hooks_replace_waits(c.hooks_replace_waits)
         .with_hold_hooks(c.hold_hooks)
+        .with_untried_first_nodes(c.untried_first_nodes)
         .with_resume_park(c.resume_park.clone())?)
 }
 
@@ -244,7 +246,7 @@ pub fn continue_search(request: crate::adapters::Request) -> Result<u8> {
 pub fn continue_saved(request: crate::adapters::Request, saved: crate::runs::Saved) -> Result<u8> {
     let selection = request.selection.ok_or("select a search or branch")?;
     let parent = saved.path;
-    let original = Manifest::from_record(saved.manifest)?;
+    let original = Manifest::from_record(saved.manifest, &parent)?;
     let resume = request.operation == crate::adapters::Operation::Resume;
     if resume {
         original.record.verify(&parent)?;
@@ -280,7 +282,7 @@ pub fn continue_saved(request: crate::adapters::Request, saved: crate::runs::Sav
         );
         shared.search.wall_seconds = request.budget.wall_seconds;
         shared.validate()?;
-        resume_start(checkpoint, &original)
+        resume_start(checkpoint, &original, &parent)
     } else {
         SearchStart::Actions(super::investigate::prefix(
             &original,
@@ -310,25 +312,23 @@ pub fn continue_saved(request: crate::adapters::Request, saved: crate::runs::Sav
 fn resume_start(
     checkpoint: searcher::search::checkpoint::PinnedCheckpoint,
     original: &Manifest,
+    parent: &Path,
 ) -> SearchStart {
     SearchStart::Checkpoint {
         checkpoint,
-        previous: serde_json::from_value(original.record.payload["outcome"].clone())
-            .ok()
-            .map(Box::new),
+        previous: original.report_hint().ok().map(|report| {
+            Box::new(package::PreviousReport {
+                report,
+                directory: parent.to_path_buf(),
+            })
+        }),
     }
 }
 
 pub(super) fn read_vocabulary(out: &Path, manifest: &Manifest) -> Result<FaultVocabulary> {
-    let bytes = fs::read(out.join("artifacts/vocabulary.json"))?;
-    let expected = manifest
-        .artifacts
-        .get("vocabulary.json")
-        .ok_or("recorded vocabulary.json artifact is missing")?;
-    if crate::runtime::digest(&bytes) != *expected {
-        return Err("recorded artifact vocabulary.json changed during load".into());
-    }
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(manifest
+        .vocabulary(out)?
+        .ok_or("recorded vocabulary.json artifact is missing")?)
 }
 
 fn search_faults(
@@ -426,6 +426,7 @@ pub fn run_prepared(
                 answers: Vec::new(),
             },
         };
+        faults_workload::prepare::check_parked_pauses(&bundle, &recorded.actions)?;
         let out = destination.create()?;
         let mut manifest = Manifest::new(c, "run", Some(bundle), true)?;
         manifest.actions = recorded.actions;
@@ -1015,39 +1016,71 @@ mod tests {
     }
 
     #[test]
-    fn resume_passes_the_manifest_copy_of_the_earlier_report_to_the_package() {
+    fn resume_passes_the_unchanged_earlier_report_to_the_package() {
         let mut shared = crate::config::Config::default();
         shared.runner.kind = "test".into();
         shared.workload.package = "faults".into();
         let report = serde_json::json!({
+            "format":faults_workload::REPORT_FORMAT,
             "package":"faults","mode":"search","image_sha256":"image","kernel_sha256":"kernel",
             "identity":"runner","seed":0,"workers":1,"ram_mib":1024,"executions":7,
             "bug_found":false,"first_bug_execution":null,"bugs":[],"replays":[],
             "execution_ticks":1,"wall_seconds":1,"execution_failures":0
         });
-        let previous = |outcome: serde_json::Value| {
+        let directory = tempfile::tempdir().unwrap();
+        let previous = |outcome: serde_json::Value, replacement: Option<&[u8]>| {
+            let recorded = if outcome.is_null() {
+                serde_json::Value::Null
+            } else {
+                fs::write(
+                    directory.path().join("report.json"),
+                    serde_json::to_vec(&outcome).unwrap(),
+                )
+                .unwrap();
+                super::super::runs::recorded_outcome(directory.path(), "report.json")
+            };
+            if let Some(bytes) = replacement {
+                fs::write(directory.path().join("report.json"), bytes).unwrap();
+            }
             let mut record = crate::runs::Manifest::new(shared.clone(), "search").unwrap();
             record.payload = serde_json::json!({
-                "bundle":"node app \"/bin/app\"\n","actions":[],"settle":true,"outcome":outcome
+                "bundle":"node app \"/bin/app\"\n","actions":[],"settle":true,"outcome":recorded
             });
             let checkpoint = searcher::search::checkpoint::PinnedCheckpoint {
                 path: "checkpoint".into(),
                 sha256: "digest".into(),
             };
-            match resume_start(checkpoint, &Manifest::from_record(record).unwrap()) {
+            match resume_start(
+                checkpoint,
+                &Manifest::from_record(record, directory.path()).unwrap(),
+                directory.path(),
+            ) {
                 SearchStart::Checkpoint {
                     checkpoint,
                     previous,
                 } => {
                     assert_eq!(checkpoint.sha256, "digest");
-                    previous
+                    if let Some(previous) = &previous {
+                        assert_eq!(previous.directory, directory.path());
+                    }
+                    previous.map(|previous| previous.report)
                 }
                 _ => panic!("resume must start from the checkpoint"),
             }
         };
-        assert_eq!(previous(report).map(|report| report.executions), Some(7));
-        assert!(previous(serde_json::Value::Null).is_none());
-        assert!(previous(serde_json::json!({"bugs":[]})).is_none());
+        assert_eq!(
+            previous(report.clone(), None).map(|report| report.executions),
+            Some(7)
+        );
+        assert!(previous(serde_json::Value::Null, None).is_none());
+        assert!(previous(serde_json::json!({"bugs":[]}), None).is_none());
+        assert!(previous(report.clone(), Some(b"{\"bugs\":[")).is_none());
+        let mut later = report.clone();
+        later["executions"] = 8.into();
+        assert!(previous(report.clone(), Some(&serde_json::to_vec(&later).unwrap())).is_none());
+        let mut old = report;
+        old["format"] = "faults-report-v1".into();
+        assert!(previous(old, None).is_none());
     }
 
     #[test]
@@ -1069,6 +1102,13 @@ mod tests {
         c.hooks_replace_waits = true;
         let both = configured_vocabulary(admitted.clone(), &c).unwrap();
         assert!(both.hooks_replace_waits() && both.hold_hooks());
+        assert!(!both.untried_first_nodes());
+        c.untried_first_nodes = true;
+        assert!(
+            configured_vocabulary(admitted.clone(), &c)
+                .unwrap()
+                .untried_first_nodes()
+        );
         c.resume_park = Some(Vec::new());
         assert!(configured_vocabulary(admitted, &c).is_err());
     }
@@ -1160,6 +1200,7 @@ mod tests {
         record.save(directory.path()).unwrap();
         let mut manifest = Manifest::read(directory.path()).unwrap();
         let returned: faults_workload::Report = serde_json::from_value(serde_json::json!({
+            "format":faults_workload::REPORT_FORMAT,
             "package":"faults","mode":"search","image_sha256":crate::runtime::digest(b"image"),
             "kernel_sha256":crate::runtime::digest(b"kernel"),"identity":"runner","seed":0,"workers":1,
             "ram_mib":1024,"executions":1,"bug_found":false,
@@ -1203,8 +1244,12 @@ mod tests {
         let saved = Manifest::read(directory.path()).unwrap();
         assert_eq!(saved.status, "complete");
         assert_eq!(
+            saved.outcome().unwrap(),
+            serde_json::to_value(&returned).unwrap()
+        );
+        assert_eq!(
             saved.record.payload["outcome"],
-            serde_json::to_value(returned).unwrap()
+            super::super::runs::recorded_outcome(directory.path(), "report.json")
         );
     }
 
@@ -1253,6 +1298,10 @@ mod tests {
         assert_eq!(finish(directory.path(), &mut manifest, Ok(1)).unwrap(), 1);
         let saved = Manifest::read(directory.path()).unwrap();
         assert_eq!(saved.status, "complete");
-        assert_eq!(saved.record.payload["outcome"], produced);
+        assert_eq!(saved.outcome().unwrap(), produced);
+        assert_eq!(
+            saved.record.payload["outcome"],
+            super::super::runs::recorded_outcome(directory.path(), "run.json")
+        );
     }
 }

@@ -57,12 +57,15 @@ or the `strategy` text); the report's `shadow` field holds the comparison.
 Scaled runs and root jobs refuse a shadow.
 
 Ordinary reports give `decision_stream_sha256` and `decision_stream_records`
-beside `stream_sha256`. They cover the stream's job and skip records, without
-the header and without `result_sha256`, the draw checkpoints and the duration
+beside `stream_sha256`. They cover the stream's records, without the header and
+without `result_sha256`, the draw checkpoints and the duration
 draw's `context`, the fields that differ between two keys making the same
 decisions (the rule `nes-eval` uses). The digest is the SHA-256 of the postcard
 encoding of the records' canonical JSON, concatenated. Two runs of one seed
-under keys that order states alike give equal digests.
+under keys that order states alike give equal digests. When they read a stream,
+these digests and the route summary take a first line with a `schema_version`
+key and no `event` key as the header, and refuse a header that names another
+schema version.
 
 An optional `search` object selects existing campaign policies without changing
 the world: `mixture` accepts the identifiers documented in the searcher
@@ -87,8 +90,15 @@ With `verify=true`, the runner replays the campaign stream, repeats execution wi
 the same runtime seed, checks any objective witness against world transitions,
 independently sums admitted job work, and checks that the last job started
 before the work budget was spent. Tests check these invariants using
-runtime-generated seeds, printed as `campaign replay seed`; set
-`HARMONY_TEST_SEED` to rerun a test with one. A test that checks how a
+runtime-generated seeds. The first `test_seed()` call on a thread draws a base
+seed, printed as `campaign replay seed`, and returns it; each later call on that
+thread returns a seed mixed from the base and the call count, kept apart from
+the searcher's own SplitMix64 expansion of the base. libtest normally runs each
+test on a fresh thread, so setting `HARMONY_TEST_SEED` to the printed base
+reruns the whole test. A test that libtest runs on its harness thread, which
+happens only when it cannot spawn a thread, continues the previous test's draws
+and prints no base of its own. A test's assertions must hold for every seed it can
+draw. A test that checks how a
 campaign spends its work uses a fixed seed, because a runtime seed can reach
 the goal before the archive forms the structure it checks. Controlled
 transition and archive tests check the mechanics directly.
@@ -378,7 +388,10 @@ values (`chain.stage`, `chain.charge`, `chain.family`, `chain.ranked`,
 `chain.carry`) and the resource, route, delayed and trap values of the current
 stage, with the other families' values zero. Families without a strategy (maze,
 actions, deadline, deadline actions, graph, targets, picks, and chains holding
-them) reject `key: strategy`.
+them) reject `key: strategy`. The searcher's stall report reads the same
+records under either key: each family a strategy lowers gives its catalog and
+the record of a snapshot or an action's endpoint state, and the others give
+none.
 
 A strategy with `highest` or a latched stage keys a state from its path. Each
 keying keeps a lane in the target: `Keying::arrive` advances it at genesis, at
@@ -580,7 +593,11 @@ held answer from one depth says nothing about the next. Each action asks
 is the searcher's
 `ChoicePolicy` (`profiles` `inherited` or `{"fixed": {"contrary": c, "hold":
 h}}`, and `untried_first`). The action byte holds the answer: a label, 254 for
-the default or 255 for an unresolved slot.
+the default or 255 for an unresolved slot. For the searcher's stall report,
+the job marks each action that was an unresolved slot in its suffix with a
+choice record built from the depth it departed and its answer byte, and
+`Reporting::choice_records` returns those marks. An answer copied into a
+continuation or a splice tail carries no mark.
 
 `root_jobs`, an optional request field, replaces the campaign with random jobs
 from the start state: jobs of 64, 256 and 1,024 actions in turn until the goal

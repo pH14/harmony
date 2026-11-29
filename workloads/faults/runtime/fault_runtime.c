@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -21,7 +22,7 @@
 
 #if defined(__linux__) && (defined(__aarch64__) || defined(__x86_64__))
 #define HARMONY_FAULT_WATCH_SUPPORTED 1
-#include <sys/mman.h>
+#include <sys/uio.h>
 #include <ucontext.h>
 #else
 #define HARMONY_FAULT_WATCH_SUPPORTED 0
@@ -43,6 +44,12 @@
 void fuzz_json_data(const char *data, size_t size);
 #define HARMONY_JSON(data, size) fuzz_json_data((data), (size))
 #endif
+#ifndef HARMONY_SITE_JSON
+#define HARMONY_SITE_JSON(data, size) HARMONY_JSON((data), (size))
+#endif
+#ifndef HARMONY_SITES_AVAILABLE
+#define HARMONY_SITES_AVAILABLE() (access("/dev/harmony", W_OK) == 0)
+#endif
 
 #define HARMONY_FAULT_MODULE_LIMIT 4096
 #define HARMONY_FAULT_PARK_WEIGHT_SHIFT 20
@@ -51,12 +58,12 @@ void fuzz_json_data(const char *data, size_t size);
 #define HARMONY_FAULT_WATCH_COPY_LIMIT ((size_t)1 << 20)
 #define HARMONY_FAULT_WATCH_PAGE_LIMIT 256
 #define HARMONY_FAULT_WATCH_PENDING_LIMIT 4
-#define HARMONY_FAULT_WATCH_MAPS_LIMIT ((size_t)1 << 16)
+#define HARMONY_FAULT_NEW_SITE_LIMIT ((size_t)1 << 16)
+#define HARMONY_FAULT_SITE_LINE_BYTES 2048
 #define HARMONY_FAULT_WATCH_UNKNOWN_WIDTH 16
+#define HARMONY_FAULT_WATCH_CHUNK ((size_t)4096)
 
-#if HARMONY_FAULT_WATCH_SUPPORTED
-static void harmony_fault_watch_after_fork(void);
-#endif
+static void harmony_fault_after_fork(void);
 
 struct harmony_fault_module {
     uint64_t start;
@@ -84,6 +91,12 @@ struct harmony_fault_event_state {
     uint64_t park_target_end;
     uint64_t park_fires;
     uint64_t park_inflight;
+    uint32_t park_paged;
+    const uint64_t *page;
+    int page_fd;
+    uint64_t page_seen;
+    uint64_t page_armed;
+    uint32_t page_armed_fired;
     uint32_t initialized;
     uint64_t coverage_crossings;
     uint64_t coverage_digest;
@@ -91,6 +104,10 @@ struct harmony_fault_event_state {
     struct harmony_fault_crossing *deferred;
     size_t deferred_count;
     size_t deferred_capacity;
+    uint64_t *new_sites;
+    size_t new_site_count;
+    size_t new_site_capacity;
+    uint32_t new_sites_off;
     uint64_t site_visits[HARMONY_FAULT_EVENT_SITE_TABLE_SIZE];
     uint8_t site_bucket[HARMONY_FAULT_EVENT_SITE_TABLE_SIZE];
 };
@@ -98,7 +115,8 @@ struct harmony_fault_event_state {
 static struct harmony_fault_event_state harmony_fault_events = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .control_fd = -1,
-    .report_fd = -1
+    .report_fd = -1,
+    .page_fd = -1
 };
 static pthread_once_t harmony_fault_event_once = PTHREAD_ONCE_INIT;
 static _Thread_local volatile sig_atomic_t harmony_fault_held;
@@ -218,9 +236,12 @@ static int harmony_fault_event_rarity_allows(uint64_t before, uint8_t rarity)
 static int harmony_fault_park_spend(uint64_t before)
 {
     uint64_t visits = before == UINT64_MAX ? before : before + 1;
-    uint64_t weight = harmony_fault_events.park_from_arm != 0
-                          ? UINT64_C(1) << HARMONY_FAULT_PARK_WEIGHT_SHIFT
-                          : (UINT64_C(1) << HARMONY_FAULT_PARK_WEIGHT_SHIFT) / visits;
+    int full = harmony_fault_events.park_from_arm != 0 ||
+               harmony_fault_events.park_target_end -
+                       harmony_fault_events.park_target_start ==
+                   1;
+    uint64_t weight = full ? UINT64_C(1) << HARMONY_FAULT_PARK_WEIGHT_SHIFT
+                           : (UINT64_C(1) << HARMONY_FAULT_PARK_WEIGHT_SHIFT) / visits;
 
     if (weight == 0)
         weight = 1;
@@ -422,6 +443,27 @@ static int harmony_fault_crossing_defer(uint64_t site, uint8_t bucket)
     return 0;
 }
 
+static void harmony_fault_new_site(uint64_t offset)
+{
+    if (harmony_fault_events.new_sites_off != 0 ||
+        harmony_fault_events.new_site_count == HARMONY_FAULT_NEW_SITE_LIMIT)
+        return;
+    if (harmony_fault_events.new_site_count ==
+        harmony_fault_events.new_site_capacity) {
+        size_t capacity = harmony_fault_events.new_site_capacity == 0
+                              ? 256
+                              : harmony_fault_events.new_site_capacity * 2;
+        uint64_t *grown = realloc(harmony_fault_events.new_sites,
+                                  capacity * sizeof(*grown));
+        if (grown == NULL)
+            return;
+        harmony_fault_events.new_sites = grown;
+        harmony_fault_events.new_site_capacity = capacity;
+    }
+    harmony_fault_events.new_sites[harmony_fault_events.new_site_count++] =
+        offset;
+}
+
 static void harmony_fault_crossings_resolve(void)
 {
     size_t index;
@@ -429,8 +471,12 @@ static void harmony_fault_crossings_resolve(void)
     for (index = 0; index < harmony_fault_events.deferred_count; index++) {
         const struct harmony_fault_crossing *crossing =
             &harmony_fault_events.deferred[index];
-        harmony_fault_events.coverage_digest += harmony_fault_crossing_hash(
-            harmony_fault_site_offset(crossing->site), crossing->bucket);
+        uint64_t offset = harmony_fault_site_offset(crossing->site);
+
+        harmony_fault_events.coverage_digest +=
+            harmony_fault_crossing_hash(offset, crossing->bucket);
+        if (crossing->bucket == 1)
+            harmony_fault_new_site(offset);
     }
     harmony_fault_events.deferred_count = 0;
 }
@@ -443,13 +489,148 @@ static void harmony_fault_event_note_crossing(uint64_t site, uint8_t bucket)
     if (harmony_fault_lock() != 0)
         return;
     harmony_fault_events.coverage_crossings++;
-    if (resolved != 0)
+    if (resolved != 0) {
         harmony_fault_events.coverage_digest +=
             harmony_fault_crossing_hash(offset, bucket);
-    else if (harmony_fault_crossing_defer(site, bucket) != 0)
+        if (bucket == 1)
+            harmony_fault_new_site(offset);
+    } else if (harmony_fault_crossing_defer(site, bucket) != 0) {
         harmony_fault_events.coverage_digest +=
             harmony_fault_crossing_hash(site, bucket);
+        if (bucket == 1)
+            harmony_fault_new_site(site);
+    }
     harmony_fault_unlock();
+}
+
+static void harmony_fault_new_sites_flush(void)
+{
+    static const char prefix[] = "{\"harmony_sites\":[";
+    static const char suffix[] = "]}\n";
+    char line[HARMONY_FAULT_SITE_LINE_BYTES];
+    uint64_t *sites;
+    size_t count;
+    size_t index;
+    size_t length = 0;
+
+    if (harmony_fault_lock() != 0)
+        return;
+    sites = harmony_fault_events.new_sites;
+    count = harmony_fault_events.new_site_count;
+    harmony_fault_events.new_sites = NULL;
+    harmony_fault_events.new_site_count = 0;
+    harmony_fault_events.new_site_capacity = 0;
+    harmony_fault_unlock();
+    for (index = 0; index < count; index++) {
+        char number[24];
+        int width = snprintf(number, sizeof(number), "%llu",
+                             (unsigned long long)sites[index]);
+
+        if (width <= 0)
+            continue;
+        if (length != 0 && length + 1 + (size_t)width + sizeof(suffix) >
+                               sizeof(line)) {
+            memcpy(line + length, suffix, sizeof(suffix) - 1);
+            HARMONY_SITE_JSON(line, length + sizeof(suffix) - 1);
+            length = 0;
+        }
+        if (length == 0) {
+            memcpy(line, prefix, sizeof(prefix) - 1);
+            length = sizeof(prefix) - 1;
+        } else {
+            line[length++] = ',';
+        }
+        memcpy(line + length, number, (size_t)width);
+        length += (size_t)width;
+    }
+    if (length != 0) {
+        memcpy(line + length, suffix, sizeof(suffix) - 1);
+        HARMONY_SITE_JSON(line, length + sizeof(suffix) - 1);
+    }
+    free(sites);
+}
+
+static void harmony_fault_page_park_clear(void)
+{
+    if (harmony_fault_events.park_paged == 0)
+        return;
+    harmony_fault_events.park_armed = 0;
+    harmony_fault_events.park_hold_nanos = 0;
+    harmony_fault_events.park_paged = 0;
+}
+
+static int harmony_fault_page_adopt(void)
+{
+    const uint64_t *page = harmony_fault_events.page;
+    uint64_t generation;
+    uint64_t edges;
+    uint64_t hold_nanos;
+    uint64_t target_start;
+    uint64_t target_end;
+    uint64_t node_pid;
+
+    if (page == NULL)
+        return 0;
+    generation = __atomic_load_n(&page[HARMONY_FAULT_PAGE_GENERATION],
+                                 __ATOMIC_ACQUIRE);
+    if (generation == harmony_fault_events.page_seen)
+        return 0;
+    if ((generation & 1u) != 0)
+        return -1;
+    edges = __atomic_load_n(&page[HARMONY_FAULT_PAGE_EDGES], __ATOMIC_RELAXED);
+    hold_nanos =
+        __atomic_load_n(&page[HARMONY_FAULT_PAGE_HOLD_NANOS], __ATOMIC_RELAXED);
+    target_start =
+        __atomic_load_n(&page[HARMONY_FAULT_PAGE_TARGET_START], __ATOMIC_RELAXED);
+    target_end =
+        __atomic_load_n(&page[HARMONY_FAULT_PAGE_TARGET_END], __ATOMIC_RELAXED);
+    node_pid = __atomic_load_n(&page[HARMONY_FAULT_PAGE_NODE_PID], __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&page[HARMONY_FAULT_PAGE_GENERATION], __ATOMIC_RELAXED) !=
+        generation)
+        return -1;
+    harmony_fault_events.page_seen = generation;
+    if (node_pid != (uint64_t)getpid())
+        return 0;
+    if (edges == 0) {
+        harmony_fault_page_park_clear();
+        return 0;
+    }
+    if (edges > HARMONY_FAULT_EVENT_PARK_EDGE_LIMIT || hold_nanos == 0 ||
+        (target_end == 0 ? target_start != 0 : target_start >= target_end))
+        return 0;
+    harmony_fault_events.park_edges = edges;
+    harmony_fault_events.park_weight_left = edges << HARMONY_FAULT_PARK_WEIGHT_SHIFT;
+    harmony_fault_events.park_hold_nanos = hold_nanos;
+    harmony_fault_events.park_from_arm = 1;
+    harmony_fault_events.park_target_start = target_start;
+    harmony_fault_events.park_target_end = target_end;
+    harmony_fault_events.park_paged = 1;
+    harmony_fault_events.park_armed = 1;
+    harmony_fault_events.page_armed = generation;
+    harmony_fault_events.page_armed_fired = 0;
+    return 0;
+}
+
+static int harmony_fault_page_map(const uint64_t **page, int *page_fd)
+{
+    int fd;
+    void *mapped;
+
+    *page = NULL;
+    *page_fd = -1;
+    if (getenv("HARMONY_EVENT_PAGE_FD") == NULL)
+        return 0;
+    fd = harmony_fault_parse_fd("HARMONY_EVENT_PAGE_FD");
+    if (fd < 0)
+        return -1;
+    mapped = mmap(NULL, (size_t)HARMONY_FAULT_PAGE_BYTES, PROT_READ, MAP_SHARED,
+                  fd, 0);
+    if (mapped == MAP_FAILED)
+        return -1;
+    *page = mapped;
+    *page_fd = fd;
+    return 0;
 }
 
 static void *harmony_fault_event_control(void *arg)
@@ -479,6 +660,7 @@ static void *harmony_fault_event_control(void *arg)
         if (harmony_fault_lock() != 0)
             break;
         harmony_fault_crossings_resolve();
+        (void)harmony_fault_page_adopt();
         if (kind == HARMONY_FAULT_EVENT_CMD_KILL) {
             if (first >= HARMONY_FAULT_EVENT_RARITY_LIMIT ||
                 (second != 0 && second != 1)) {
@@ -489,23 +671,24 @@ static void *harmony_fault_event_control(void *arg)
                 harmony_fault_events.kill_rarity = (uint8_t)first;
                 harmony_fault_events.kill_armed = 1;
             }
-        } else if (kind == HARMONY_FAULT_EVENT_CMD_PARK ||
-                   kind == HARMONY_FAULT_EVENT_CMD_PARK_FROM_ARM) {
+        } else if (kind == HARMONY_FAULT_EVENT_CMD_PARK) {
             if (second != 0 &&
                 (first == 0 || first > HARMONY_FAULT_EVENT_PARK_EDGE_LIMIT ||
                  (target_end == 0 ? target_start != 0
                                   : target_start >= target_end))) {
                 valid = 0;
             } else if (second == 0) {
-                harmony_fault_events.park_armed = 0;
-                harmony_fault_events.park_hold_nanos = 0;
+                if (harmony_fault_events.park_paged == 0) {
+                    harmony_fault_events.park_armed = 0;
+                    harmony_fault_events.park_hold_nanos = 0;
+                }
             } else {
                 harmony_fault_events.park_edges = first;
                 harmony_fault_events.park_weight_left =
                     first << HARMONY_FAULT_PARK_WEIGHT_SHIFT;
                 harmony_fault_events.park_hold_nanos = second;
-                harmony_fault_events.park_from_arm =
-                    kind == HARMONY_FAULT_EVENT_CMD_PARK_FROM_ARM;
+                harmony_fault_events.park_from_arm = 0;
+                harmony_fault_events.park_paged = 0;
                 harmony_fault_events.park_target_start = target_start;
                 harmony_fault_events.park_target_end = target_end;
                 harmony_fault_events.park_armed = 1;
@@ -520,7 +703,12 @@ static void *harmony_fault_event_control(void *arg)
                          : 0) |
                         (harmony_fault_events.park_inflight != 0
                              ? HARMONY_FAULT_EVENT_PARK_STATUS_HELD
+                             : 0) |
+                        (harmony_fault_events.page_armed_fired != 0
+                             ? HARMONY_FAULT_EVENT_PARK_STATUS_PAGE_FIRED
                              : 0));
+            put_u64(response + 24, harmony_fault_events.page_seen);
+            put_u64(response + 32, harmony_fault_events.page_armed);
         } else if (kind == HARMONY_FAULT_EVENT_CMD_COVERAGE_STATUS) {
             memset(response, 0, sizeof(response));
             put_u64(response, HARMONY_FAULT_EVENT_CMD_COVERAGE_STATUS);
@@ -538,6 +726,7 @@ static void *harmony_fault_event_control(void *arg)
             break;
         }
         harmony_fault_unlock();
+        harmony_fault_new_sites_flush();
     }
     if (harmony_fault_lock() == 0) {
         harmony_fault_events.kill_armed = 0;
@@ -552,26 +741,33 @@ static void harmony_fault_event_start(void)
 {
     int control_fd = harmony_fault_parse_fd("HARMONY_EVENT_KILL_FD");
     int report_fd = harmony_fault_parse_fd("HARMONY_EVENT_REPORT_FD");
+    const uint64_t *page;
+    int page_fd;
     pthread_t thread;
 
     if (control_fd < 0 || report_fd < 0)
+        return;
+    if (harmony_fault_page_map(&page, &page_fd) != 0)
         return;
     if (harmony_fault_lock() != 0)
         return;
     harmony_fault_events.control_fd = control_fd;
     harmony_fault_events.report_fd = report_fd;
+    harmony_fault_events.page = page;
+    harmony_fault_events.page_fd = page_fd;
+    harmony_fault_events.page_seen = 0;
+    harmony_fault_events.new_sites_off = HARMONY_SITES_AVAILABLE() ? 0 : 1;
     if (pthread_create(&thread, NULL, harmony_fault_event_control,
                        &harmony_fault_events.control_fd) != 0) {
         harmony_fault_events.control_fd = -1;
         harmony_fault_events.report_fd = -1;
+        harmony_fault_events.page = NULL;
         harmony_fault_unlock();
         return;
     }
     (void)pthread_detach(thread);
     harmony_fault_unlock();
-#if HARMONY_FAULT_WATCH_SUPPORTED
-    (void)pthread_atfork(NULL, NULL, harmony_fault_watch_after_fork);
-#endif
+    (void)pthread_atfork(NULL, NULL, harmony_fault_after_fork);
 
     {
         unsigned char hello[HARMONY_FAULT_EVENT_REPORT_SIZE];
@@ -634,6 +830,19 @@ struct harmony_fault_watch_range {
     uintptr_t start;
     size_t size;
     size_t copy_at;
+    unsigned long offset;
+    unsigned long inode;
+    unsigned long major;
+    unsigned long minor;
+    char perms[4];
+};
+
+struct harmony_fault_watch_maps {
+    int fd;
+    int failed;
+    size_t used;
+    size_t at;
+    char buffer[256];
 };
 
 static struct {
@@ -649,37 +858,162 @@ static struct {
     size_t copied;
     size_t page_count;
     size_t pending_count;
+    int self_read_refused;
+    int pipe_open;
+    int pipe_fds[2];
     struct sigaction previous;
     struct harmony_fault_watch_range ranges[HARMONY_FAULT_WATCH_RANGE_LIMIT];
     uintptr_t pages[HARMONY_FAULT_WATCH_PAGE_LIMIT];
+    unsigned char page_range[HARMONY_FAULT_WATCH_PAGE_LIMIT];
     unsigned char released[HARMONY_FAULT_WATCH_PAGE_LIMIT];
     size_t pending[HARMONY_FAULT_WATCH_PENDING_LIMIT];
-    char maps[HARMONY_FAULT_WATCH_MAPS_LIMIT];
     unsigned char copy[HARMONY_FAULT_WATCH_COPY_LIMIT];
     unsigned char changed[HARMONY_FAULT_WATCH_COPY_LIMIT / 8];
+    unsigned char now[HARMONY_FAULT_WATCH_CHUNK];
 } harmony_fault_watch;
 
-static void harmony_fault_watch_protect_all(int protection)
+static int harmony_fault_watch_maps_open(struct harmony_fault_watch_maps *maps)
 {
+    maps->used = 0;
+    maps->at = 0;
+    maps->failed = 0;
+    maps->fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    return maps->fd < 0 ? -1 : 0;
+}
+
+static int harmony_fault_watch_maps_char(struct harmony_fault_watch_maps *maps)
+{
+    if (maps->at == maps->used) {
+        ssize_t got;
+
+        do
+            got = read(maps->fd, maps->buffer, sizeof(maps->buffer));
+        while (got < 0 && errno == EINTR);
+        if (got < 0)
+            maps->failed = 1;
+        if (got <= 0)
+            return -1;
+        maps->used = (size_t)got;
+        maps->at = 0;
+    }
+    return (unsigned char)maps->buffer[maps->at++];
+}
+
+static int harmony_fault_watch_maps_number(struct harmony_fault_watch_maps *maps,
+                                           unsigned long base, unsigned long *value,
+                                           int *next)
+{
+    int digits = 0;
+    int c = harmony_fault_watch_maps_char(maps);
+
+    *value = 0;
+    for (;;) {
+        unsigned long digit;
+
+        if (c >= '0' && c <= '9')
+            digit = (unsigned long)(c - '0');
+        else if (base == 16 && c >= 'a' && c <= 'f')
+            digit = (unsigned long)(c - 'a' + 10);
+        else
+            break;
+        *value = *value * base + digit;
+        digits++;
+        c = harmony_fault_watch_maps_char(maps);
+    }
+    *next = c;
+    return digits > 0;
+}
+
+static int harmony_fault_watch_maps_next(struct harmony_fault_watch_maps *maps,
+                                         struct harmony_fault_watch_range *found)
+{
+    for (;;) {
+        unsigned long start = 0;
+        unsigned long end = 0;
+        char perms[4] = {0};
+        int c = 0;
+        size_t index;
+        int ok = harmony_fault_watch_maps_number(maps, 16, &start, &c) && c == '-' &&
+                 harmony_fault_watch_maps_number(maps, 16, &end, &c) && c == ' ';
+
+        for (index = 0; ok && index < sizeof(perms); index++) {
+            c = harmony_fault_watch_maps_char(maps);
+            ok = c >= 0 && c != '\n';
+            perms[index] = (char)c;
+        }
+        ok = ok && (c = harmony_fault_watch_maps_char(maps)) == ' ' &&
+             harmony_fault_watch_maps_number(maps, 16, &found->offset, &c) && c == ' ' &&
+             harmony_fault_watch_maps_number(maps, 16, &found->major, &c) && c == ':' &&
+             harmony_fault_watch_maps_number(maps, 16, &found->minor, &c) && c == ' ' &&
+             harmony_fault_watch_maps_number(maps, 10, &found->inode, &c);
+        while (c >= 0 && c != '\n')
+            c = harmony_fault_watch_maps_char(maps);
+        if (ok && end > start) {
+            found->start = (uintptr_t)start;
+            found->size = (size_t)(end - start);
+            memcpy(found->perms, perms, sizeof(perms));
+            return 1;
+        }
+        if (c < 0)
+            return 0;
+    }
+}
+
+static int harmony_fault_watch_holds(const struct harmony_fault_watch_range *line,
+                                     size_t index, int watching)
+{
+    const struct harmony_fault_watch_range *range =
+        &harmony_fault_watch.ranges[harmony_fault_watch.page_range[index]];
+    uintptr_t page = harmony_fault_watch.pages[index];
+
+    return page >= line->start && page - line->start < line->size &&
+           (memcmp(line->perms, "rw-s", sizeof(line->perms)) == 0 ||
+            (watching != 0 && memcmp(line->perms, "---s", sizeof(line->perms)) == 0)) &&
+           line->inode == range->inode && line->major == range->major &&
+           line->minor == range->minor &&
+           line->offset + (page - line->start) == range->offset + (page - range->start);
+}
+
+static void harmony_fault_watch_check_pages(size_t first, size_t end, int watching,
+                                            unsigned char unknown, unsigned char *ours)
+{
+    struct harmony_fault_watch_maps maps;
+    struct harmony_fault_watch_range line;
     size_t index;
 
+    if (harmony_fault_watch_maps_open(&maps) != 0) {
+        memset(ours, unknown, end - first);
+        return;
+    }
+    memset(ours, 0, end - first);
+    while (harmony_fault_watch_maps_next(&maps, &line))
+        for (index = first; index < end; index++)
+            if (harmony_fault_watch_holds(&line, index, watching))
+                ours[index - first] = 1;
+    (void)close(maps.fd);
+    if (maps.failed != 0)
+        memset(ours, unknown, end - first);
+}
+
+static void harmony_fault_watch_restore(void)
+{
+    unsigned char ours[HARMONY_FAULT_WATCH_PAGE_LIMIT];
+    size_t index;
+
+    harmony_fault_watch_check_pages(0, harmony_fault_watch.page_count, 1, 1, ours);
     for (index = 0; index < harmony_fault_watch.page_count; index++)
-        (void)mprotect((void *)harmony_fault_watch.pages[index],
-                       (size_t)harmony_fault_watch.page_size, protection);
+        if (ours[index] != 0)
+            (void)mprotect((void *)harmony_fault_watch.pages[index],
+                           (size_t)harmony_fault_watch.page_size, PROT_READ | PROT_WRITE);
 }
 
 static void harmony_fault_watch_stop(void)
 {
     if (__atomic_exchange_n(&harmony_fault_watch.active, 0, __ATOMIC_ACQ_REL) != 0)
-        harmony_fault_watch_protect_all(PROT_READ | PROT_WRITE);
+        harmony_fault_watch_restore();
     if (__atomic_exchange_n(&harmony_fault_watch.installed, 0, __ATOMIC_ACQ_REL) != 0)
         (void)sigaction(SIGSEGV, &harmony_fault_watch.previous, NULL);
     __atomic_store_n(&harmony_fault_watch.claimed, 0, __ATOMIC_RELEASE);
-}
-
-static void harmony_fault_watch_after_fork(void)
-{
-    harmony_fault_watch_stop();
 }
 
 static int harmony_fault_watch_owned(void)
@@ -688,28 +1022,88 @@ static int harmony_fault_watch_owned(void)
            pthread_equal(harmony_fault_watch.owner, pthread_self()) != 0;
 }
 
-static void harmony_fault_watch_add_range(uintptr_t start, uintptr_t end)
+static void harmony_fault_watch_pipe_close(void)
+{
+    if (harmony_fault_watch.pipe_open == 0)
+        return;
+    (void)close(harmony_fault_watch.pipe_fds[0]);
+    (void)close(harmony_fault_watch.pipe_fds[1]);
+    harmony_fault_watch.pipe_open = 0;
+}
+
+static int harmony_fault_watch_pipe_read(void *to, uintptr_t from, size_t size)
+{
+    size_t done = 0;
+
+    if (harmony_fault_watch.pipe_open == 0) {
+        if (pipe2(harmony_fault_watch.pipe_fds, O_CLOEXEC | O_NONBLOCK) != 0)
+            return -1;
+        harmony_fault_watch.pipe_open = 1;
+    }
+    while (done < size) {
+        size_t want = size - done < HARMONY_FAULT_WATCH_CHUNK ? size - done
+                                                              : HARMONY_FAULT_WATCH_CHUNK;
+        ssize_t put = write(harmony_fault_watch.pipe_fds[1], (const void *)(from + done), want);
+        size_t got = 0;
+
+        if (put < 0 && errno == EINTR)
+            continue;
+        while (put > 0 && got < (size_t)put) {
+            ssize_t step = read(harmony_fault_watch.pipe_fds[0],
+                                (unsigned char *)to + done + got, (size_t)put - got);
+
+            if (step < 0 && errno == EINTR)
+                continue;
+            if (step <= 0)
+                break;
+            got += (size_t)step;
+        }
+        if (put <= 0 || got != (size_t)put || (size_t)put != want) {
+            harmony_fault_watch_pipe_close();
+            return -1;
+        }
+        done += want;
+    }
+    return 0;
+}
+
+static int harmony_fault_watch_read(void *to, uintptr_t from, size_t size)
+{
+    if (__atomic_load_n(&harmony_fault_watch.self_read_refused, __ATOMIC_RELAXED) == 0) {
+        struct iovec local = {to, size};
+        struct iovec remote = {(void *)from, size};
+        ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+
+        if (got == (ssize_t)size)
+            return 0;
+        if (got < 0 && errno != EFAULT)
+            __atomic_store_n(&harmony_fault_watch.self_read_refused, 1, __ATOMIC_RELAXED);
+    }
+    return harmony_fault_watch_pipe_read(to, from, size);
+}
+
+static void harmony_fault_watch_add_range(const struct harmony_fault_watch_range *found)
 {
     struct harmony_fault_watch_range *range;
-    size_t size = (size_t)(end - start);
 
-    if (harmony_fault_watch.range_count == HARMONY_FAULT_WATCH_RANGE_LIMIT ||
-        size > HARMONY_FAULT_WATCH_COPY_LIMIT - harmony_fault_watch.copied)
+    if (memcmp(found->perms, "rw-s", sizeof(found->perms)) != 0 ||
+        harmony_fault_watch.range_count == HARMONY_FAULT_WATCH_RANGE_LIMIT ||
+        found->size > HARMONY_FAULT_WATCH_COPY_LIMIT - harmony_fault_watch.copied)
+        return;
+    if (harmony_fault_watch_read(harmony_fault_watch.copy + harmony_fault_watch.copied,
+                                 found->start, found->size) != 0)
         return;
     range = &harmony_fault_watch.ranges[harmony_fault_watch.range_count++];
-    range->start = start;
-    range->size = size;
+    *range = *found;
     range->copy_at = harmony_fault_watch.copied;
-    memcpy(harmony_fault_watch.copy + range->copy_at, (const void *)start, size);
-    harmony_fault_watch.copied += size;
+    harmony_fault_watch.copied += found->size;
 }
 
 static int harmony_fault_watch_snapshot(void)
 {
     int expected = 0;
-    size_t used = 0;
-    char *line;
-    int fd;
+    struct harmony_fault_watch_maps maps;
+    struct harmony_fault_watch_range found;
 
     if (harmony_fault_watch_owned())
         harmony_fault_watch_stop();
@@ -724,40 +1118,14 @@ static int harmony_fault_watch_snapshot(void)
         if (size > 0)
             harmony_fault_watch.page_size = (uintptr_t)size;
     }
-    fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-    if (harmony_fault_watch.page_size == 0 || fd < 0) {
-        if (fd >= 0)
-            (void)close(fd);
+    if (harmony_fault_watch.page_size == 0 || harmony_fault_watch_maps_open(&maps) != 0) {
         __atomic_store_n(&harmony_fault_watch.claimed, 0, __ATOMIC_RELEASE);
         return 0;
     }
-    while (used + 1 < sizeof(harmony_fault_watch.maps)) {
-        ssize_t got = read(fd, harmony_fault_watch.maps + used,
-                           sizeof(harmony_fault_watch.maps) - 1 - used);
-
-        if (got < 0 && errno == EINTR)
-            continue;
-        if (got <= 0)
-            break;
-        used += (size_t)got;
-    }
-    (void)close(fd);
-    harmony_fault_watch.maps[used] = '\0';
-    line = harmony_fault_watch.maps;
-    for (;;) {
-        char *next = strchr(line, '\n');
-        unsigned long start = 0;
-        unsigned long end = 0;
-        char perms[5];
-
-        if (next == NULL)
-            break;
-        *next = '\0';
-        if (sscanf(line, "%lx-%lx %4s", &start, &end, perms) == 3 &&
-            strcmp(perms, "rw-s") == 0 && end > start)
-            harmony_fault_watch_add_range((uintptr_t)start, (uintptr_t)end);
-        line = next + 1;
-    }
+    while (harmony_fault_watch_maps_next(&maps, &found))
+        harmony_fault_watch_add_range(&found);
+    (void)close(maps.fd);
+    harmony_fault_watch_pipe_close();
     if (harmony_fault_watch.range_count == 0) {
         __atomic_store_n(&harmony_fault_watch.claimed, 0, __ATOMIC_RELEASE);
         return 0;
@@ -836,23 +1204,37 @@ static void harmony_fault_watch_forward(int signo, siginfo_t *info,
                                         void *context)
 {
     struct sigaction previous = harmony_fault_watch.previous;
+    sigset_t mask;
+    size_t index;
 
-    if ((previous.sa_flags & SA_SIGINFO) != 0 && previous.sa_sigaction != NULL) {
-        previous.sa_sigaction(signo, info, context);
+    if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN) {
+        if ((previous.sa_flags & SA_NODEFER) == 0)
+            (void)sigaddset(&previous.sa_mask, signo);
+        (void)pthread_sigmask(SIG_BLOCK, &previous.sa_mask, &mask);
+        if ((previous.sa_flags & SA_SIGINFO) != 0)
+            previous.sa_sigaction(signo, info, context);
+        else
+            previous.sa_handler(signo);
+        (void)pthread_sigmask(SIG_SETMASK, &mask, NULL);
         return;
     }
-    if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN &&
-        previous.sa_handler != NULL) {
-        previous.sa_handler(signo);
+    if (previous.sa_handler == SIG_IGN && info->si_code <= 0)
         return;
-    }
-    harmony_fault_watch_protect_all(PROT_READ | PROT_WRITE);
+    __atomic_store_n(&harmony_fault_watch.active, 0, __ATOMIC_RELEASE);
+    for (index = 0; index < harmony_fault_watch.page_count; index++)
+        (void)mprotect((void *)harmony_fault_watch.pages[index],
+                       (size_t)harmony_fault_watch.page_size, PROT_READ | PROT_WRITE);
     (void)sigaction(SIGSEGV, &previous, NULL);
+    __atomic_store_n(&harmony_fault_watch.installed, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&harmony_fault_watch.claimed, 0, __ATOMIC_RELEASE);
+    if (info->si_code <= 0)
+        (void)raise(signo);
 }
 
 static void harmony_fault_watch_fault(int signo, siginfo_t *info,
                                       void *context)
 {
+    int saved_errno = errno;
     uintptr_t address = (uintptr_t)info->si_addr;
     uintptr_t page = address & ~(harmony_fault_watch.page_size - 1);
     size_t index;
@@ -860,6 +1242,9 @@ static void harmony_fault_watch_fault(int signo, siginfo_t *info,
     for (index = 0; index < harmony_fault_watch.page_count; index++) {
         if (harmony_fault_watch.pages[index] != page)
             continue;
+        if (mprotect((void *)page, (size_t)harmony_fault_watch.page_size,
+                     PROT_READ | PROT_WRITE) != 0)
+            break;
         if (harmony_fault_watch_owned()) {
             int write;
             size_t width;
@@ -876,53 +1261,80 @@ static void harmony_fault_watch_fault(int signo, siginfo_t *info,
             __atomic_store_n(&harmony_fault_watch.released[index], 1,
                              __ATOMIC_RELEASE);
         }
-        (void)mprotect((void *)page, (size_t)harmony_fault_watch.page_size,
-                       PROT_READ | PROT_WRITE);
+        errno = saved_errno;
         return;
     }
+    errno = saved_errno;
     harmony_fault_watch_forward(signo, info, context);
+}
+
+static int harmony_fault_watch_mark_page(size_t index)
+{
+    const struct harmony_fault_watch_range *range =
+        &harmony_fault_watch.ranges[harmony_fault_watch.page_range[index]];
+    size_t page = (size_t)(harmony_fault_watch.pages[index] - range->start);
+    const unsigned char *then = harmony_fault_watch.copy + range->copy_at;
+    const unsigned char *now = harmony_fault_watch.now;
+    size_t chunk;
+    int changed = 0;
+
+    for (chunk = page; chunk < page + harmony_fault_watch.page_size;
+         chunk += HARMONY_FAULT_WATCH_CHUNK) {
+        size_t offset;
+
+        if (harmony_fault_watch_read(harmony_fault_watch.now, range->start + chunk,
+                                     HARMONY_FAULT_WATCH_CHUNK) != 0) {
+            memset(harmony_fault_watch.changed + (range->copy_at + page) / 8, 0,
+                   harmony_fault_watch.page_size / 8);
+            return 0;
+        }
+        if (memcmp(now, then + chunk, HARMONY_FAULT_WATCH_CHUNK) == 0)
+            continue;
+        for (offset = 0; offset < HARMONY_FAULT_WATCH_CHUNK; offset++) {
+            size_t bit = range->copy_at + chunk + offset;
+
+            if (now[offset] == then[chunk + offset])
+                continue;
+            harmony_fault_watch.changed[bit / 8] = (unsigned char)(
+                harmony_fault_watch.changed[bit / 8] | (1u << (bit % 8)));
+            changed = 1;
+        }
+    }
+    return changed;
 }
 
 static void harmony_fault_watch_mark_changes(void)
 {
+    unsigned char ours[HARMONY_FAULT_WATCH_PAGE_LIMIT];
+    size_t count = 0;
     size_t index;
+    size_t page;
 
     memset(harmony_fault_watch.changed, 0, (harmony_fault_watch.copied + 7) / 8);
-    harmony_fault_watch.page_count = 0;
-    for (index = 0; index < harmony_fault_watch.range_count; index++) {
-        const struct harmony_fault_watch_range *range =
-            &harmony_fault_watch.ranges[index];
-        const unsigned char *now = (const unsigned char *)range->start;
-        const unsigned char *then = harmony_fault_watch.copy + range->copy_at;
-        size_t page;
-
-        for (page = 0; page < range->size; page += harmony_fault_watch.page_size) {
-            size_t offset;
-            int changed = 0;
-
-            if (memcmp(now + page, then + page, harmony_fault_watch.page_size) == 0)
-                continue;
-            for (offset = page; offset < page + harmony_fault_watch.page_size;
-                 offset++) {
-                size_t bit = range->copy_at + offset;
-
-                if (now[offset] == then[offset])
-                    continue;
-                harmony_fault_watch.changed[bit / 8] = (unsigned char)(
-                    harmony_fault_watch.changed[bit / 8] | (1u << (bit % 8)));
-                changed = 1;
-            }
-            if (changed != 0 &&
-                harmony_fault_watch.page_count < HARMONY_FAULT_WATCH_PAGE_LIMIT)
-                harmony_fault_watch.pages[harmony_fault_watch.page_count++] =
-                    range->start + page;
+    for (index = 0; index < harmony_fault_watch.range_count; index++)
+        for (page = 0; page < harmony_fault_watch.ranges[index].size &&
+                       count < HARMONY_FAULT_WATCH_PAGE_LIMIT;
+             page += harmony_fault_watch.page_size) {
+            harmony_fault_watch.page_range[count] = (unsigned char)index;
+            harmony_fault_watch.pages[count++] = harmony_fault_watch.ranges[index].start + page;
         }
+    harmony_fault_watch_check_pages(0, count, 0, 0, ours);
+    harmony_fault_watch.page_count = 0;
+    for (index = 0; index < count; index++) {
+        if (ours[index] == 0 || harmony_fault_watch_mark_page(index) == 0)
+            continue;
+        harmony_fault_watch.page_range[harmony_fault_watch.page_count] =
+            harmony_fault_watch.page_range[index];
+        harmony_fault_watch.pages[harmony_fault_watch.page_count++] =
+            harmony_fault_watch.pages[index];
     }
+    harmony_fault_watch_pipe_close();
 }
 
 static void harmony_fault_watch_start(uint64_t site)
 {
     struct sigaction action;
+    size_t index;
 
     harmony_fault_watch_mark_changes();
     if (harmony_fault_watch.page_count == 0) {
@@ -931,7 +1343,7 @@ static void harmony_fault_watch_start(uint64_t site)
     }
     memset(&action, 0, sizeof(action));
     action.sa_sigaction = harmony_fault_watch_fault;
-    action.sa_flags = SA_SIGINFO | SA_NODEFER | SA_RESTART;
+    action.sa_flags = SA_SIGINFO | SA_NODEFER | SA_RESTART | SA_ONSTACK;
     (void)sigemptyset(&action.sa_mask);
     if (sigaction(SIGSEGV, &action, &harmony_fault_watch.previous) != 0) {
         __atomic_store_n(&harmony_fault_watch.claimed, 0, __ATOMIC_RELEASE);
@@ -945,11 +1357,15 @@ static void harmony_fault_watch_start(uint64_t site)
     memset(harmony_fault_watch.released, 0, harmony_fault_watch.page_count);
     __atomic_store_n(&harmony_fault_watch.read_changed, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&harmony_fault_watch.active, 1, __ATOMIC_RELEASE);
-    harmony_fault_watch_protect_all(PROT_NONE);
+    for (index = 0; index < harmony_fault_watch.page_count; index++)
+        if (mprotect((void *)harmony_fault_watch.pages[index],
+                     (size_t)harmony_fault_watch.page_size, PROT_NONE) != 0)
+            __atomic_store_n(&harmony_fault_watch.released[index], 1, __ATOMIC_RELEASE);
 }
 
 static void harmony_fault_watch_edge(void)
 {
+    unsigned char ours[HARMONY_FAULT_WATCH_PAGE_LIMIT];
     size_t index;
 
     if (!harmony_fault_watch_owned())
@@ -967,13 +1383,17 @@ static void harmony_fault_watch_edge(void)
         harmony_fault_watch_stop();
         return;
     }
+    if (harmony_fault_watch.pending_count != 0)
+        harmony_fault_watch_check_pages(0, harmony_fault_watch.page_count, 1, 0, ours);
     for (index = 0; index < harmony_fault_watch.pending_count; index++) {
         size_t page = harmony_fault_watch.pending[index];
 
-        if (__atomic_load_n(&harmony_fault_watch.released[page],
-                            __ATOMIC_ACQUIRE) == 0)
-            (void)mprotect((void *)harmony_fault_watch.pages[page],
-                           (size_t)harmony_fault_watch.page_size, PROT_NONE);
+        if (__atomic_load_n(&harmony_fault_watch.released[page], __ATOMIC_ACQUIRE) != 0)
+            continue;
+        if (ours[page] == 0 ||
+            mprotect((void *)harmony_fault_watch.pages[page],
+                     (size_t)harmony_fault_watch.page_size, PROT_NONE) != 0)
+            __atomic_store_n(&harmony_fault_watch.released[page], 1, __ATOMIC_RELEASE);
     }
     harmony_fault_watch.pending_count = 0;
 }
@@ -993,6 +1413,23 @@ static void harmony_fault_watch_edge(void)
 }
 #endif
 
+static void harmony_fault_after_fork(void)
+{
+    harmony_fault_events.new_sites = NULL;
+    harmony_fault_events.new_site_count = 0;
+    harmony_fault_events.new_site_capacity = 0;
+    harmony_fault_events.new_sites_off = 1;
+    if (harmony_fault_events.page != NULL) {
+        harmony_fault_events.page = NULL;
+        (void)fcntl(harmony_fault_events.page_fd, F_SETFD, FD_CLOEXEC);
+        harmony_fault_page_park_clear();
+    }
+#if HARMONY_FAULT_WATCH_SUPPORTED
+    harmony_fault_watch_stop();
+    harmony_fault_watch_pipe_close();
+#endif
+}
+
 static void harmony_fault_event_sleep(uint64_t hold_nanos)
 {
     const uint64_t nanos_per_second = UINT64_C(1000000000);
@@ -1004,7 +1441,7 @@ static void harmony_fault_event_sleep(uint64_t hold_nanos)
     }
 }
 
-void harmony_fault_runtime_event(uint64_t site)
+static void harmony_fault_runtime_event_at(uint64_t site)
 {
     uint64_t before;
     uint8_t kill_rarity = 0;
@@ -1014,6 +1451,7 @@ void harmony_fault_runtime_event(uint64_t site)
     uint64_t park_edges = 0;
     uint32_t kill_claimed = 0;
     uint32_t park_claimed = 0;
+    int page_settled;
     uint8_t crossed;
 
     if (harmony_fault_held != 0)
@@ -1027,6 +1465,7 @@ void harmony_fault_runtime_event(uint64_t site)
         harmony_fault_unlock();
         return;
     }
+    page_settled = harmony_fault_page_adopt() == 0;
     if (harmony_fault_events.coverage_callbacks != UINT64_MAX)
         harmony_fault_events.coverage_callbacks++;
     before = harmony_fault_event_site_before(site, &crossed);
@@ -1038,13 +1477,15 @@ void harmony_fault_runtime_event(uint64_t site)
         kill_rarity = harmony_fault_events.kill_rarity;
         kill_site = site;
         kill_report_fd = harmony_fault_events.report_fd;
-    } else if (harmony_fault_events.park_armed != 0 &&
+    } else if (page_settled && harmony_fault_events.park_armed != 0 &&
                harmony_fault_park_counts(site) &&
                harmony_fault_park_spend(before)) {
         harmony_fault_events.park_armed = 0;
         park_edges = harmony_fault_events.park_edges;
         if (harmony_fault_events.park_fires != UINT64_MAX)
             harmony_fault_events.park_fires++;
+        if (harmony_fault_events.park_paged != 0)
+            harmony_fault_events.page_armed_fired = 1;
         park_claimed = 1;
         harmony_fault_events.park_inflight++;
         park_hold_nanos = harmony_fault_events.park_hold_nanos;
@@ -1088,4 +1529,12 @@ void harmony_fault_runtime_event(uint64_t site)
             harmony_fault_unlock();
         }
     }
+}
+
+void harmony_fault_runtime_event(uint64_t site)
+{
+    int saved_errno = errno;
+
+    harmony_fault_runtime_event_at(site);
+    errno = saved_errno;
 }

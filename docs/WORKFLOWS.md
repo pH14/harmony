@@ -346,6 +346,17 @@ from the entry `main` saved. The language layer caches save on any ref,
 because a missed layer costs a build of up to sixteen minutes and the entry is
 small.
 
+The STB check and the NES benchmarks install their Ubuntu packages through
+`.github/actions/apt-packages`, which keeps the downloaded archives in the
+cache. Both share one entry per Ubuntu release and architecture, so the
+nightly benchmarks, which have no 15-minute limit, also fill the archives the
+STB check needs. Every ref restores the newest entry, so a run downloads only
+the package lists and any package newer than the cached copy, and the STB check
+does not depend on the Ubuntu mirror's speed for its roughly 64 MB of `ffmpeg`
+dependencies. When the mirror publishes a newer package, the next `main` run
+downloads it, drops archives the mirror no longer lists, and saves the changed
+set as a new entry named by the archive names and the run.
+
 ## Ignored tests
 
 The Nested Host Qualification workflow's `Nested Host` job runs on its
@@ -588,8 +599,8 @@ admission until they are rebuilt without those instructions.
 
 The language workflow's `Harness Kit` job runs when a change reaches
 `workloads/harness/`, under the `harmony_harness` selection kind. It runs
-`go vet` and `go test` on the harness kit module and `go vet` and `go build`
-on every target module under `workloads/harness/targets/`, with a pinned Go
+`go vet` and `go test` on the harness kit module and `go vet`, `go build` and
+`go test` on every target module under `workloads/harness/targets/`, with a pinned Go
 release and `GOTOOLCHAIN=local`. It then builds the single-member etcd 3.5.5
 target image from pinned source and runs `native.py --no-faults` against it
 for 30 seconds, which must report `clean` with a decided check over at least

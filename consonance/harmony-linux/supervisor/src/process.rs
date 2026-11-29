@@ -3,9 +3,52 @@
 use execution_proto::ExecutionSpec;
 use std::io;
 use std::process::{Child, Command, ExitStatus};
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+#[cfg(target_os = "linux")]
+static OOM_EXEMPT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub fn exempt_from_oom_kill() -> io::Result<()> {
+    std::fs::write("/proc/self/oom_score_adj", "-1000")?;
+    OOM_EXEMPT.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn restore_oom_score(command: &mut Command) {
+    if !OOM_EXEMPT.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: the closure captures nothing, and the child runs only open,
+    // write and close, which are async-signal-safe, and reads errno through
+    // `io::Error::last_os_error`, which does not allocate.
+    unsafe {
+        command.pre_exec(|| {
+            let fd = libc::open(
+                c"/proc/self/oom_score_adj".as_ptr(),
+                libc::O_WRONLY | libc::O_CLOEXEC,
+            );
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let written = libc::write(fd, b"0".as_ptr().cast(), 1);
+            let error = io::Error::last_os_error();
+            libc::close(fd);
+            if written != 1 {
+                return Err(error);
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn restore_oom_score(_command: &mut Command) {}
 
 pub fn command(spec: &ExecutionSpec, argv: &[String]) -> io::Result<Command> {
     command_group(spec, argv, true, None)
@@ -72,6 +115,7 @@ fn command_group(
         command.env(key, value);
     }
     command.env("ANTITHESIS_OUTPUT_DIR", crate::ANTITHESIS_OUTPUT_DIR);
+    restore_oom_score(&mut command);
     #[cfg(unix)]
     {
         let uid = spec.uid;
@@ -206,6 +250,61 @@ pub fn signal_group(pid: u32, signal: libc::c_int) -> io::Result<()> {
     } else {
         Err(error)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChildStop {
+    Stopped,
+    Running,
+    Gone,
+}
+
+#[cfg(target_os = "linux")]
+pub fn await_child_stop(
+    pid: u32,
+    attempts: u32,
+    step: std::time::Duration,
+) -> io::Result<ChildStop> {
+    for attempt in 0..=attempts {
+        // SAFETY: siginfo_t is plain old data, and waitid fills it or leaves
+        // it zeroed when no child has changed state.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a writable siginfo_t for the duration of the call,
+        // and waitid reads only the scalar arguments. WNOWAIT leaves a stopped
+        // or exited child waitable, so the supervisor's own reaping is unchanged.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WSTOPPED | libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ECHILD) {
+                return Ok(ChildStop::Gone);
+            }
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        } else {
+            // SAFETY: waitid succeeded, so `info` holds either zeroes or a
+            // child state change, and si_pid reads that union's pid field.
+            let changed = unsafe { info.si_pid() };
+            if changed != 0 {
+                return Ok(if info.si_code == libc::CLD_STOPPED {
+                    ChildStop::Stopped
+                } else {
+                    ChildStop::Gone
+                });
+            }
+        }
+        if attempt < attempts {
+            std::thread::sleep(step);
+        }
+    }
+    Ok(ChildStop::Running)
 }
 
 pub fn run_once(spec: &ExecutionSpec) -> io::Result<ExitStatus> {
@@ -413,6 +512,20 @@ pub fn node_recovery_record(violation: Option<(&str, u64, &str)>) -> String {
     ) + "\n"
 }
 
+#[must_use]
+pub fn parked_pause_record(node: u16, outcome: process_proto::events::ParkedOutcome) -> String {
+    format!(
+        r#"{{"harmony_parked_pause":{{"node":{node},"outcome":"{}"}}}}"#,
+        outcome.name()
+    ) + "\n"
+}
+
+#[must_use]
+pub fn role_pause_record(node: Option<u16>) -> String {
+    let node = node.map_or_else(|| "null".to_owned(), |node| node.to_string());
+    format!(r#"{{"harmony_role_pause":{{"node":{node}}}}}"#) + "\n"
+}
+
 #[cfg(unix)]
 pub fn read_check_nodes(path: &std::path::Path) -> Result<String, String> {
     use std::io::Read;
@@ -579,6 +692,61 @@ mod tests {
         assert!(violated.contains(r#""condition":false"#));
         assert!(violated.contains(r#""details":{"node":1,"exit":"signal 11"}"#));
         assert!(violated.contains(NODE_EXIT_ASSERTION));
+    }
+
+    #[test]
+    fn a_parked_pause_record_is_one_json_line_naming_the_node_and_outcome() {
+        assert_eq!(
+            parked_pause_record(2, process_proto::events::ParkedOutcome::ClearedInBatch),
+            "{\"harmony_parked_pause\":{\"node\":2,\"outcome\":\"cleared_in_batch\"}}\n"
+        );
+    }
+
+    #[test]
+    fn a_role_pause_record_is_one_json_line_naming_the_node_or_null() {
+        assert_eq!(
+            role_pause_record(Some(1)),
+            "{\"harmony_role_pause\":{\"node\":1}}\n"
+        );
+        assert_eq!(
+            role_pause_record(None),
+            "{\"harmony_role_pause\":{\"node\":null}}\n"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_reads_running_until_its_group_stop_and_gone_after_it_dies() {
+        let step = std::time::Duration::from_millis(1);
+        let mut child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("exec sleep 10")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert_eq!(await_child_stop(pid, 0, step).unwrap(), ChildStop::Running);
+        signal_group(pid, libc::SIGSTOP).unwrap();
+        assert_eq!(
+            await_child_stop(pid, 10_000, step).unwrap(),
+            ChildStop::Stopped
+        );
+        assert_eq!(await_child_stop(pid, 0, step).unwrap(), ChildStop::Stopped);
+        signal_group(pid, libc::SIGCONT).unwrap();
+        assert!(
+            (0..10_000).any(|_| {
+                std::thread::sleep(step);
+                await_child_stop(pid, 0, step).unwrap() == ChildStop::Running
+            }),
+            "child {pid} stayed stopped after SIGCONT"
+        );
+        signal_group(pid, libc::SIGKILL).unwrap();
+        assert_eq!(
+            await_child_stop(pid, 10_000, step).unwrap(),
+            ChildStop::Gone
+        );
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert_eq!(await_child_stop(pid, 0, step).unwrap(), ChildStop::Gone);
     }
 
     #[test]

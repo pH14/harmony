@@ -59,8 +59,11 @@ Replay checks the source fields allowed by each origin kind, requires
 an archive checkpoint exactly when the stream names one, and matches the supplied
 checkpoint path, format, serialized bytes, and digest before copying its provenance
 into a completed report. Archive-origin recording and full or prefix replay require
-an `ArchiveSource` built by parsing and hashing one byte stream. Its private report
-and digest cannot be replaced separately, and replay checks that raw-byte digest
+an `ArchiveSource` built by parsing and hashing one byte stream. A report type
+names its archive format through `ArchiveReportFormat`; when it has one, the
+source reads the `format` key first and refuses another or a missing format by
+name before it decodes any entry. Its private report and digest cannot be
+replaced separately, and replay checks that raw-byte digest
 against the recorded origin before deriving resume input or importing evidence.
 Changing only JSON whitespace still changes the source identity. Live archive
 import uses that same sealed source. Each exported archive snapshot also has a
@@ -155,9 +158,12 @@ the bookkeeping. `DrawTables` folds each retained suffix as its record closes,
 publishes an `EmpiricalStepCheckpoint` the stream records beside every draw,
 and keeps the table versions a serial replay still needs. The tables also hold
 workload feedback: weights keyed by `u64` that a workload computes from its
-campaign evidence. Feedback changes only at a table update, enters the table
-hash when nonempty, keeps at most the 4,096 heaviest keys, and reaches each draw
-through `DrawView` with the table version the draw names. Workloads identify
+campaign evidence. Feedback is set as each record closes, while the step
+tables change only at a table update, every 64 records. Feedback enters the
+table hash when nonempty, keeps at most the 4,096 heaviest keys, and reaches each draw
+through `DrawView` with the table version the draw names. Keys tied at the
+cutoff are ordered by a hash of the key and the table's record count, so each
+record admits a different share of them instead of always the lowest keys. Workloads identify
 their input policies and reject unknown or retired identifiers during replay.
 
 The worker pool starts before the bootstrap. The coordinator bootstraps while
@@ -182,6 +188,18 @@ the coordinator can record every earlier successful job and its checkpoint
 before returning a failure identified by reservation. Checkpointed coordinator
 profile timings are observational telemetry, so checkpoint hashes may differ
 across host schedules even when their search state and resumptions agree.
+A workload whose `TargetExecution::parent_rebuild_runs` returns a cumulative
+count gets one host record per admitted job, written to
+`CampaignExecutionOptions::job_host_path` in admission order and joined to the
+job row on `sequence` and `reservation`. `wall_ns` (the host wall time of
+`run_job`) and `parent_rebuild` (the workload's re-executed actions and their
+host nanoseconds during the job) are host measurements that differ between runs
+of the same search. `parent_actions` is the parent entry's input length and
+`parent_replay_actions` the length of the job's replay from its pinned
+snapshot. The records stay outside the stream, its digest,
+checkpoints, coordinator profile and admission. A failed write to the file is
+reported on stderr with its sequence and stops further lines; the search
+continues.
 An execution panic produces a stable error reply carrying the dequeued job's
 schedule key. The worker discards its target and builds a fresh one before
 taking another job, so a queued earlier reservation can still complete. If
@@ -388,13 +406,18 @@ a replay still names. A workload that embeds a duration choice in its actions
 overrides `expand_duration_recorded_or_live` and draws through
 `DrawTables::draw` itself. That one method serves the live and replay paths,
 so a recorded run reaches the workload with the table version the stream
-named.
+named. An expansion returns one action per draw (ours). The searcher cuts the
+returned suffix to the job's suffix limit, so a workload that needs two
+effects kept together draws them as one action, as the faults workload does
+with a parked pause
+([faults README](../../workloads/faults/README.md#actions)).
 `draw_table_parameters` sizes the table; its default reserve is 2 MiB and must
 fit the campaign's memory budget.
 
 Streams require the current engine `schema_version` in addition to the
-workload's format identifier. Missing or unsupported engine versions are
-rejected before replay. The stateful resource fixture uses a distinct checkpoint
+workload's format identifier. The reader checks both before it decodes the
+rest of the header, so a stream from an older schema is refused with the
+schema message even when its header lacks a field this build requires. The stateful resource fixture uses a distinct checkpoint
 shape and checks that corrupted checkpoint evidence is rejected.
 
 Workloads can expose bounded observation counters through `Reporting::diagnostics`.
@@ -552,6 +575,41 @@ choice takes the option at position `ordinal` of the default followed by the
 other offered labels in label order, while the ordinal is below the offered
 count. The ordinal counts the jobs dispatched with a plan from the job's
 parent, at dispatch, so jobs in flight from one parent take different options.
+`InputPolicy::untried_site` names the site a drawn suffix asks first, and each
+entry keeps one count per site, so jobs from one parent that start at another
+site do not advance the walk of the named one (ours). The count for site 0
+is stored with the entry; the counts for other sites are in a map keyed by
+the entry's stable id and the site, which holds nothing until a job names
+another site. The map is outside the archive's memory charge: live search
+takes a count when it reserves the job, after the duplicate skips before it,
+and replay takes it when it rebuilds the reservation, before those skips, so
+a charge that grew with the map would evict differently on replay. The map
+holds at most one count per archive entry and other named site, and history
+compaction drops the counts of the entries it drops. The default
+names site 0 for every suffix, which keeps one count per entry; a workload
+names another site only when it knows, before the job runs, that the
+suffix's first choice is asked there. `Chooser::untried_taken` returns the
+ordinal when the first ask took the untried option, and nothing when the
+offer had fewer than two labels or the ordinal was past its end. A site
+declared with `ChoiceSite::without_default` (ours) has no answer that the
+behavior without choices prefers, as when its labels are
+drawn uniformly and the default is only the lowest label, so walking from the
+default would send every parent's first job to that label. Its walk follows a
+permutation of the offered labels in place of the default-first order. The
+coordinator lists these sites once from `InputPolicy::choice_sites`, and each
+plan carries one seed per listed site (`ChoicePlan::permuted`), mixed from the
+campaign seed, the parent entry's id and the site. Every job from one parent
+therefore walks the same permutation of one offer, so jobs whose first asks
+offer the same labels take distinct labels while their ordinals are below the
+offer's size, and the first job at a parent takes a uniform label. Asks with
+different offers share the site's count and each permutes its own offer, so
+they can repeat a label, and ordinals spent on one offer can leave another's
+jobs past its end, where they keep the answer they would take without the
+walk. Replay rebuilds the
+plan from the same parent, so it recomputes the seed. A checkpoint keeps the
+counts, so a resume with another campaign seed continues each count over
+permutations drawn from the new seed, and a parent's later jobs can repeat
+a label its earlier jobs took.
 Hold: with the profile's `hold` probability the site repeats its previous
 answer, when that answer is still offered. CONTRARY: with the profile's
 `contrary` probability the answer is a uniform offered label other than the
@@ -635,8 +693,14 @@ archive report are unchanged. Its checkpoint still carries the empty choice
 column of the archive and of each saved in-flight job. With sites, the stream
 header and the checkpoint's policies name the policy (`choice_policy`), and
 each job record carries its plan (`choices`: profile, whether it was redrawn,
-and the untried ordinal). Replay rebuilds each plan at its reservation from
-the replayed archive and refuses a stream whose plan or policy differs, and a
+the untried ordinal, and `untried_site`, the site whose count gave the
+ordinal). A cancelled job's record carries `untried_site` too. Both records
+leave `untried_site` out when it is 0, so a record without it counted at
+site 0 or took no ordinal.
+Replay rebuilds each plan at its reservation from the replayed archive, takes
+the ordinal from the recorded site's count, checks for a plan with an
+ordinal that the replayed suffix names that site, checks that a cancelled job whose rebuilt plan took no
+ordinal names no site, and refuses a stream whose plan or policy differs, and a
 checkpoint does not resume under another policy. A job without a plan, such
 as a continuation, gives the entries it keeps its parent's profile. The plan
 travels in `RolloutStop`, beside the ceiling, so a workload that overrides
@@ -718,7 +782,7 @@ where the action is kept. The target writes the decided flag into each recorded
 frame and into the genesis record of the records header. The header also
 lists the memory windows, as address and length pairs, that the workload read
 beside work RAM to decode each frame, empty for a game that reads work RAM
-alone. The assertion records format is `assertion-records-v9`, a records file
+alone. The assertion records format is `assertion-records-v10`, a records file
 of an earlier format is refused by its format string, and `Rekeying` reads the
 recorded flags instead of deciding them again. A latched stage whose goal
 includes `action_end` passes only on a kept state, as the hand plans latch
@@ -811,7 +875,7 @@ strategy's accumulator from before the genesis record, so observing the genesis 
 the genesis key and accumulator the live search had. For a rooted run it is the
 accumulator folded over the root's frames up to its last one, and for an
 unrooted run it is the default accumulator. The format is
-`assertion-records-v9`. Each entry is one job: its sequence number,
+`assertion-records-v10`. Each entry is one job: its sequence number,
 which joins it to the stream's `CampaignJobRecord`, and for each action the
 action, whether it failed, its cost in frames (including frames the front end
 ran for it outside the tape), the record of every frame it decoded, stored
@@ -1442,8 +1506,18 @@ follows it, so resuming re-executes the unadmitted jobs and admits them in the
 same order. `CheckpointPlan` writes one at a fixed execution interval, at each
 new workload milestone (`Reporting::checkpoint_marks`), and at each new top
 archive tier. A final checkpoint is also written after the reservation queue drains,
-including for runs shorter than the periodic interval. Milestone and tier
-checkpoints are kept; only the last two interval checkpoints are kept.
+including for runs shorter than the periodic interval. Milestone and final
+checkpoints are kept for the whole run. Interval, tier (`top_progress`) and
+`stall` checkpoints rotate: the writer keeps the newest two files of each of
+those reasons and deletes older ones, so the live snapshots in a long run's
+store are those of at most six rotated checkpoints plus its milestone and final
+ones. The store's length still grows. How much disk the freed ranges return
+depends on the filesystem: hole punching frees only whole blocks, and a
+filesystem without it frees nothing. A resume can start from any kept
+checkpoint. A resume from the directory of a run that is still writing, or a
+copy of that directory, can lose its checkpoint to rotation before its
+snapshots are read, and then fails the snapshot check; resume after the run
+ends, or from a filesystem snapshot of the directory.
 
 `checkpoint_archive_entries::<G>` reads a checkpoint's archive without the
 snapshot store and returns each entry's `ArchiveEntryReport`, with its full
@@ -1455,16 +1529,66 @@ workload identity, so the caller names the workload type.
 With `CheckpointPlan::on_stall`, the coordinator also watches the leading tier
 after each admission. When that tier starts to lose draw weight to the tier
 below it (the selector's halving condition, `tier_halvings` above zero), the
-run writes a kept checkpoint with reason `stall` and appends one line to
+run writes a checkpoint with reason `stall` and appends one line to
 `stalls.jsonl` in the checkpoint directory: the checkpoint's file name, the
 tier (the progress value, which for a staged plan is the stage and its
 objective), the tier's yield count, the execution of its last yield, the jobs
 drawn from the tier since then with the count of each action those jobs ran,
 and the tier's 16 most-selected states with their place, identity, selection
-counts and input length. The watch resets when the leading tier changes or
+counts and input length. When a milestone checkpoint is due at the stall's
+admission (`CheckpointPlan::on_marks` and a new milestone), the writer writes
+the milestone checkpoint instead, and the line names that file, so rotation
+never deletes it. A line that names a file with reason
+`stall` older than the newest two such files names a checkpoint that rotation
+has deleted. The watch resets when the leading tier changes or
 yields again, so one stall writes one report. It reads the archive and changes
-nothing in selection, and a run with the report records the same stream as one
-without it.
+nothing in selection. A run whose budgets count executions or work records the
+same stream with the report as without it. Under a wall-clock budget no run
+repeats, and the report's work on the coordinator can move which job a deadline
+cancels.
+
+The report has three more parts (ours), each read through a `Reporting`
+method that a workload without a catalog or choice sites leaves empty:
+
+- `signals` names the catalog's signals (`Reporting::catalog_signals`), and
+  each reported state carries its record's values in that order
+  (`Reporting::state_record`, read from the state's snapshot), or null when
+  the snapshot has been evicted. The coordinator asks the workload because an
+  archive entry holds its key and milestones and no catalog record. A stall
+  for want of a held resource shows as top states whose resource signal is
+  short of what the next step needs.
+- `signal_changes_by_action` gives, per action as `draws_by_action` names it,
+  the actions `compared`, the actions after which no signal changed
+  (`unchanged`), and a `changed` array aligned with `signals` that counts the
+  actions after which each signal differed. An action compares its endpoint
+  record (`Reporting::observation_record` of its last observation) with its
+  departure: the previous action's endpoint, or for a job's first action the
+  parent entry's snapshot record, and an action whose departure or endpoint
+  has no record is not compared. A signal that changes and changes back
+  inside one action counts as unchanged. The coordinator asks the workload
+  for observation records for the same reason as for state records. The
+  `changed` array lets a reader discount a signal that moves on its own, such
+  as a frame count, which would leave `unchanged` at zero.
+- `choice_sites` lists, per choice site that a job drawn from the leading tier
+  asked, the site's index and name, its `asks`, the times each option was
+  `offered` and the times each was `resolved` (the label played), keyed by the
+  site's declared label names or by `#` and the label index where the site
+  names none. A declared name that starts with `#` takes the index form too,
+  so two options never share a key. The coordinator reads them from
+  `Reporting::choice_records`, given the job's `ChoicePlan` and the action's
+  index in the suffix, because the choices a job resolved reach it only
+  inside the workload's observations or its own actions. A record counts a
+  choice the job itself resolved, so an answer copied into a continuation or
+  a splice tail is not counted again. A state stands at a site when a job drawn from it asked the
+  site in its first action, and `top_states_at_site` counts the reported
+  states that stand there. A site that no leading-tier job has asked does not
+  appear. The search does not know which site the stalled step needs, so a
+  reader finds the needed option's share of `resolved`.
+
+The counts reset with the watch. Their memory is one `compared`, `unchanged`
+and `changed` row per action in `draws_by_action`, and per asked site one
+count per label and the ids of the tier states that stand at it. Each counted
+job costs one record per action on the coordinator, and only with `on_stall`.
 
 Scheduling stays on the coordinator. At a due admission boundary it joins the
 preceding publication, captures the header/body and freezes owned workload
@@ -1541,8 +1665,8 @@ Snapshots go into one append-only `snapshots.store` per directory. An archive
 entry's snapshot never changes, so each is written once and later checkpoints
 list it by entry id, offset, length, and SHA-256. Resume checks each referenced
 snapshot's bytes before decoding it. The writer counts the kept checkpoints that
-list each stored snapshot. Deleting an interval checkpoint decrements the
-counts of the snapshots it listed. A snapshot no kept checkpoint lists leaves
+list each stored snapshot. Deleting a rotated interval, tier or stall
+checkpoint decrements the counts of the snapshots it listed. A snapshot no kept checkpoint lists leaves
 the writer's map, and on Linux its byte range in the store becomes a hole
 (`fallocate` with `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE`). The file
 keeps its length and every other offset stays valid, so no checkpoint file
@@ -1587,7 +1711,7 @@ When that origin carries a selected SHA-256, replay compares it with the exact
 checkpoint bytes opened for resume before restoring state.
 The admission window, limits, workload identity, loaded executable identity,
 and the workload policies that give stored inputs and keys their meaning must
-match. The search checkpoint format is `dissonance-search-checkpoint-v22`. A
+match. The search checkpoint format is `dissonance-search-checkpoint-v24`. A
 checkpoint of another format is refused with an error that names the format it
 has and the format the build reads, and a checkpoint from another executable is
 refused before the new stream is written. Within that same
@@ -1601,7 +1725,8 @@ comparison from rooted inputs or a fresh power-on run. Accepted runtime
 policy changes appear in the origin record and stream header as
 `checkpoint_policy_changes`. The same seed
 repeats the original progress lines; another seed derives a new selection random
-state and keeps everything else. The draw tables continue their table hash
+state, and new walk permutations at sites without a default, and keeps
+everything else. The draw tables continue their table hash
 from the recorded one, so stream draw-table hashes after a resume differ from an
 uninterrupted run. A resumed stream cannot be replayed. The checkpoint stores
 every reservation between the next admission and the last reservation, whether

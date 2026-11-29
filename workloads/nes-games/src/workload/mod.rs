@@ -39,19 +39,21 @@ use crate::{
             StreamIdentity,
         },
         campaign::{
-            ArchiveFormat, ArchiveFormatName, ArchiveReportState, CampaignActionResult,
-            CampaignCandidate, CampaignJobResult, CampaignTypes, Evaluation, InputPolicy,
-            Reporting, TargetExecution, WorkloadPolicies, postcard_semantic_result_sha256,
-            postcard_value_sha256,
+            ArchiveFormat, ArchiveFormatName, ArchiveReportFormat, ArchiveReportState,
+            CampaignActionResult, CampaignCandidate, CampaignJobResult, CampaignTypes, Evaluation,
+            InputPolicy, Reporting, TargetExecution, WorkloadPolicies,
+            postcard_semantic_result_sha256, postcard_value_sha256,
         },
-        choice::{Choice, ChoicePolicy, ChoiceProfiles, ChoiceRecord, ChoiceSite, Chooser},
+        choice::{
+            Choice, ChoicePlan, ChoicePolicy, ChoiceProfiles, ChoiceRecord, ChoiceSite, Chooser,
+        },
         rand::RomuDuoJrRand,
         rollout::{ExecutionDisposition, Outcome, RolloutStop},
     },
     target::{ExitKind, Target},
 };
 
-pub const CAMPAIGN_STREAM_FORMAT: &str = "nes-workload-campaign-stream-v2";
+pub const CAMPAIGN_STREAM_FORMAT: &str = "nes-workload-campaign-stream-v3";
 pub const SNAPSHOT_CHECKPOINT_FORMAT: &str = "nes-workload-snapshot-checkpoint-v3";
 pub const CONSONANCE_SNAPSHOT_CHECKPOINT_FORMAT: &str =
     "nes-workload-consonance-snapshot-checkpoint-v1";
@@ -1013,6 +1015,10 @@ impl ArchiveFormatName for NesArchive {
     const FORMAT: &'static str = ARCHIVE_FORMAT;
 }
 
+impl ArchiveReportFormat for NesArchiveReport {
+    const FORMAT: Option<&'static str> = Some(ARCHIVE_FORMAT);
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct NesArchiveReport {
     pub format: ArchiveFormat<NesArchive>,
@@ -1279,6 +1285,41 @@ impl<G: Game, M: NesBackend<P>, P: SnapshotState> Reporting for NesWorkload<G, M
         for observation in observations {
             evidence.update_first_seen(observation.observation.satisfied, sequence, None);
         }
+    }
+
+    fn catalog_signals(&self, _run: &NesRun) -> Vec<String> {
+        self.lowered
+            .catalog
+            .signals()
+            .iter()
+            .map(|signal| signal.name.clone())
+            .collect()
+    }
+
+    fn state_record(&self, _run: &NesRun, snapshot: &NesSnapshot<G::State, P>) -> Option<Record> {
+        Some(self.lowered.record(&snapshot.observation.state).0)
+    }
+
+    fn observation_record(
+        &self,
+        _run: &NesRun,
+        observation: &ActionObservation<G::State>,
+    ) -> Option<Record> {
+        Some(self.lowered.record(&observation.observation.state).0)
+    }
+
+    fn choice_records(
+        &self,
+        _run: &NesRun,
+        _plan: Option<&ChoicePlan>,
+        _index: usize,
+        _action: &ButtonChord,
+        observations: &[ActionObservation<G::State>],
+    ) -> Vec<ChoiceRecord> {
+        observations
+            .iter()
+            .flat_map(|observation| observation.choices.iter().cloned())
+            .collect()
     }
 
     fn direct_records(&self, path: Option<&Path>) -> Result<Option<RecordsSize>, Box<dyn Error>> {
@@ -1902,6 +1943,21 @@ mod tests {
             )),
             "{refused}"
         );
+        let padded = [source.as_slice(), b"\n  "].concat();
+        for bytes in [source.as_slice(), padded.as_slice()] {
+            let direct = ArchiveSource::<NesArchiveReport>::from_bytes(bytes).unwrap();
+            let streamed = ArchiveSource::<NesArchiveReport>::from_reader(bytes).unwrap();
+            assert_eq!(streamed.file_sha256(), direct.file_sha256());
+            assert_eq!(streamed.report(), direct.report());
+        }
+        assert_ne!(
+            ArchiveSource::<NesArchiveReport>::from_reader(padded.as_slice())
+                .unwrap()
+                .file_sha256(),
+            ArchiveSource::<NesArchiveReport>::from_bytes(&source)
+                .unwrap()
+                .file_sha256()
+        );
         let mut imports = Vec::new();
         for (label, checkpoint) in [
             ("replayed import", None),
@@ -2011,8 +2067,10 @@ mod tests {
             redrawn: false,
             seed,
             untried,
+            untried_site: 0,
             held: Vec::new(),
             declared: vec![(CHORD_SITES, contrary)],
+            permuted: Vec::new(),
         })
     }
 
@@ -2022,8 +2080,10 @@ mod tests {
             redrawn: false,
             seed,
             untried,
+            untried_site: 0,
             held: Vec::new(),
             declared: Vec::new(),
+            permuted: Vec::new(),
         })
     }
 

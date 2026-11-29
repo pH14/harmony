@@ -309,6 +309,73 @@ the check journal as evidence. A check that ran fewer rounds, or a round with
 fewer than two answering nodes, decides nothing unless a round with two or more
 answering nodes found no unexplained disagreement.
 
+`Register.Watch` set to N adds a `watch` operation to about one operation in
+N. A watch's input is a start revision, drawn from the highest revision the
+client has seen: up to 100 revisions in the past, the next revision, or up to
+100 revisions in the future. Its output is the list of events it delivered,
+each with a revision, key and value (no value for a delete) and the start
+revision of the stream that delivered it, which a watch that resumes on
+another node raises. Writes and `cas`
+operations then return the revision the store assigned them. With watches on,
+the check also reads each pinned node's full change history (the `history`
+operation), and the longest history is the reference. These assertions check
+every successful watch:
+
+- `register: a watch never delivers an event below its start revision`, or
+  below the start of the stream that delivered it;
+- `register: a watch delivers events in revision order, each once`, where
+  events at one revision may come in any key order but no key twice;
+- `register: a watch delivers every event from its start revision to its last delivered revision`,
+  against the reference history where it reaches that far and against every
+  acknowledged write's revision in that interval;
+- `register: every delivered event matches the reference history`, where an
+  event equal to an acknowledged write of that key and value at that
+  revision always matches, and beyond the reference an event must be such a
+  write; the family issues no deletes, so a delete beyond the reference is
+  not checked;
+- `register: every member's history agrees`, which compares every pair of
+  histories from different nodes up to the shorter one's last revision, and
+  checks that each history holds every acknowledged write up to its own last
+  revision, naming the node that differs; it is decided only when nonempty
+  histories from two nodes answered.
+
+The floor, completeness and match checks are decided only when some watch
+delivered an event, and the order check when some watch delivered two.
+
+The five checks and the history read belong to the kit, not to one adapter.
+A family that implements `Changefeed` (`Feed() (Op, bool)`) tells the check
+runner which operation reads a node's change history, so any target whose
+system has a change feed can use the same checks by answering `watch` and
+`history`.
+
+`Register.Loads` set to N adds a `load` operation to about one operation in N.
+A load replaces the whole store in one operation. Its input is a fresh value
+token and it names no key. A load that succeeds sets every key `kI` to
+`LoadValue(token, "kI")`, `load-` followed by the token's 64-bit FNV-1a hash in
+hexadecimal, a hyphen and the key. The checks model it as one write of that
+value to every key at once: each key's linearizability check, the stale-read
+checks and the replica comparison see a load as a write of its value to that
+key, a load that ended indeterminately as a write that may or may not have
+taken effect, and a failed load as no write. Watches report changes by
+revision, which a load does not produce, so `Register.Validate` refuses loads
+and watches together, and the runner refuses such a family before it drives or
+checks.
+
+Those per-key checks pass a load that took effect on some keys and not others,
+so with loads on and linearizable reads the check adds
+`register: no read misses a load that a completed read of another key showed`.
+A successful read that returned a load's value on one key shows the load took
+effect before that read completed. Any later-starting successful read of
+another key that returns no value, or a value whose write or `cas` was
+acknowledged before the load was invoked, missed the load on that key and is a
+violation. A value written by an operation that overlaps or follows the load,
+or by one that ended indeterminately, is never counted, since that write can
+correctly replace the load's value. The property catches a load that applied
+to part of the store once a read has shown it; it does not catch a partial load
+that no read on a loaded key ever shows, or one that only pinned reads or reads
+under `MonotonicReads` see, since those reads may lag. It is decided once some
+read shows a load.
+
 Apart from that log check, failed operations are dropped. Indeterminate
 operations never produce a violation.
 
@@ -318,7 +385,9 @@ The bundle's `check` line performs one read through the adapter into its own
 journal, plus one read per node when the adapter pins reads. For the register
 family it also runs, starting with those reads, up to three `replicas` rounds
 500 ms of guest time apart (`Register.Pause`), each with one read per node
-bounded by `--check-timeout`. After each round it reloads the journals and
+bounded by `--check-timeout`. When the family reads change histories
+(`Changefeed`) and `HARMONY_FAULTS_IN_FORCE` is not `1`, the check also issues
+one history read per pinned node. After each round it reloads the journals and
 stops when the round shows no disagreement under the register rule above, or
 when fewer than two nodes answered. Guest computation advances no virtual
 time, so the settle period is a fixed number of rounds with a sleep between
@@ -346,11 +415,14 @@ also writes these `Sometimes` assertions:
 When the family left keys undecided, the check writes one
 `{"harmony_check":{"undecided_keys":N}}` record, which the host carries into
 `undecided_checks` in `campaign-summary.json` and `report.json`. The JSON line
-the check prints and the `harness-check` output both have `undecided_keys`.
+the check prints and the `harness-check` output both have `undecided_keys`;
+the `harness-check` output also lists the undecided assertions.
 
 The supervisor gives every child `ANTITHESIS_OUTPUT_DIR=/run/antithesis`,
 where `sdk.jsonl` links to `/dev/harmony`. Each record is one `write`.
-Assertion ids are the messages.
+Assertion ids are the messages. The host keeps the `details` of an
+assertion's first failing record in the finding, so `harmony show --finding N`
+prints the values the check wrote.
 
 ## Network faults
 
@@ -605,7 +677,12 @@ data = ["/tmp/nats/n1", "/tmp/nats/n2", "/tmp/nats/n3"]
 host_history = "harness-check -family register -reads monotonic @/tmp/harness/journal"
 ```
 
-Pass `-reads monotonic` to check the history the way the nats-kv adapter does.
+Pass `-reads monotonic` to check the history the way the nats-kv adapter does. Pass
+`-watches` to add the register watch and member history checks, as a target
+with `Register.Watch` set does.
+Pass `-loads` to add the cross-key load check, as a target with
+`Register.Loads` set does; without it, a journal with loads still gets each
+key's checks, which model a load as a write to every key.
 `harness-check` checks the clients' operations without the check's final read.
 It prints the journal files, the operation count, the facts and the violations
 as JSON, and exits 3 when it finds violations.
@@ -659,8 +736,66 @@ after its window closes. The supervisor also holds that heal until every
 running cut hook exits, so a stepdown still waiting on an answer when the last
 cut window closes keeps an overlapping partition, isolation or delay in force
 until it exits, unless a drawn `Hook` action for the heal hook lifts the fault
-first. Build the image with
-`--build-arg HARNESS_BUNDLE=bundle-stepdown` to select it.
+first. Build the image with `--build-arg HARNESS_BUNDLE=bundle-stepdown` to
+select it.
+
+`bundle-stepdown-oldest` is `bundle-stepdown` with hook 6,
+`rqlite-harness stepdown-oldest`, which sends the same request with the same
+retries, but its target is the voter whose log reaches furthest back: among
+the nodes whose `/status` answers as a follower, the one with the lowest
+compaction bound. The bound is the lower of `last_snapshot_index` and
+`last_log_index` less the store's `trailing_logs`, or 0 while the log holds no
+more than `trailing_logs` entries; it follows the compaction rule described
+under `bundle-admin` below. It uses the current last index, so it is an upper
+bound on what the node has deleted, and a node whose `/status` has no
+`trailing_logs` counts as keeping no trailing entries. The three reads run one
+after another with the 1-second status timeout each, so the hook can run about
+3 seconds longer than hook 5. When no follower answers, the body is empty. A
+new leader that still holds the entries a lagging follower is missing repairs
+it with appends rather than a snapshot, so the hook is meant to make the
+append repair after a failed snapshot restore more frequent. Two searches with
+it, one on rqlite v10.3.0 and v10.3.1 and one on v10.2.7, did not show it
+raising the rate of that repair, which is why it has its own bundle and the
+other bundles do not spend draws on it. Build the image with
+`--build-arg HARNESS_BUNDLE=bundle-stepdown-oldest` to select it.
+
+`bundle-stepdown-load` is `bundle-stepdown` with `HARNESS_RQLITE_LOAD=50` on
+the workload and the check, which turns on the register family's loads (`Register.Loads`) at
+about one operation in 50. A load sends `POST /db/load` with a SQLite database
+file to the client's node without `redirect`, so a follower forwards it to the
+leader, and rqlite applies it as one Raft command that replaces every node's
+database. The file is `/opt/harmony/load-template.sqlite`, built in the image
+with the `kv`, `log` and `ready` tables, `ready` row 1 and one `kv` row per
+register key whose value is a placeholder of the same length as a load value,
+with `n` 1 and `h` 0. The client writes the load's value prefix over each
+placeholder, so the file stays valid. HTTP 503, a redirect and the refusals
+`append` treats as definite fail the load definitely; any other error leaves it
+indeterminate. A load resets each row's `n` and `h` to the template's on every
+node that applies it, so the replica comparison still sees equal metadata on
+correct nodes. After a load rqlite takes its next snapshot in full, which
+exercises the snapshot store's switch from incremental to full snapshots and
+the restores that follow. `HARNESS_RQLITE_LOAD` takes 0 to 65535, is unset by
+default, and is refused with `HARNESS_RQLITE_MODE=forward`. rqlite's other
+whole-database client operation, `POST /boot`, needs a single-node cluster, so
+no bundle drives it. Build the image with
+`--build-arg HARNESS_BUNDLE=bundle-stepdown-load` to select it.
+
+`bundle-leader` is `bundle` with a `role` line,
+`role /opt/harmony/rqlite-harness leader`, so every pause the search draws,
+and every parked pause made from one under `resume_park`, goes to the node
+that `rqlite-harness leader` names when the pause opens instead of a node the
+draw picks. The search still draws each pause's length and park.
+`rqlite-harness leader` asks each node in order with `leaderOf`, the stepdown
+facts' leader read, and prints the first leader it finds; the reads are
+sequential, so leadership can move while they run and the name is the leader
+one read saw. The whole search shares one 1-second status timeout, and
+it exits 1 when no node reports a leader, which makes the pause a wait of the
+same length ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#role-pause)).
+Kills, restarts, disk and clock faults keep their drawn node. `bundle`,
+`bundle-forward`, `bundle-stepdown`, `bundle-stepdown-oldest`,
+`bundle-stepdown-facts`, `bundle-admin` and `bundle-admin-facts` draw
+node-indexed pauses. Build the image with
+`--build-arg HARNESS_BUNDLE=bundle-leader` to select it.
 
 `bundle-stepdown-facts` is `bundle-stepdown` with `HARNESS_RQLITE_FACTS=1` on
 the stepdown hook and the workload, which then write four `Sometimes`
@@ -731,6 +866,57 @@ operation would keep requesting such snapshots, so a stall could end before the
 check 30 seconds after faults end could see it. Build with
 `--build-arg HARNESS_BUNDLE=bundle-admin`.
 
+`bundle-admin-facts` is `bundle-admin` with `HARNESS_RQLITE_FACTS=1` on the
+snapshot hook, which then writes seven `Sometimes` assertions of ours through
+the JSON record, each with its condition, true or false, once per hook run. The
+hook reads every node's `/status` at once just before its request and again
+after the answer, each read with a 1 second deadline. Those reads are the only
+requests `bundle-admin` does not send, and they add no draw. A node that does
+not answer holds the hook for up to that deadline at each of the two reads, so
+a hook that a cut holds open can keep the cut up to 2 seconds longer than in
+`bundle-admin`. The bundle also
+sets `HARNESS_RQLITE_CONNECTIONS=1` on the workload, so the drive appends each
+register process's drawn node to `/tmp/rqlite/connections` when the process
+connects. A process connects when it starts and again only after an operation
+outlives its deadline, so the last line for each process names the node it
+sends to. The record is a sample: a hook that reads it while a process is
+between its connect draw and its append sees that process's previous node. A
+failed append goes to the drive's standard error and the connection goes
+ahead, so the drive draws as it does without the record. The drive then
+removes the file and appends nothing more in that run, because the file could
+name a node a process has since left. A write sent to a follower cannot reach
+a leader cut off from it: with `redirect`, the follower asks the leader for
+its address before it answers. A missing file means either that no process has
+connected yet, or that an append failed and the record was removed for the
+rest of the run. When the hook
+cannot read that file, or a line in it is not a process number and a node ID,
+`client_on_node` is false and the hook exits 1 after its request. A node that
+does not answer, or whose answer lacks a Raft state, term, commit index, last
+log index or last snapshot index, makes every fact about it false, including
+`client_on_node`. X is the node
+the hook drew. The leader is another node that reports itself leader, the one
+in the highest term when two do; when none does, the facts that need a leader
+are false. The facts mark the steps by which a leader cut off with entries past
+its commit index can compact past the index it shares with the new leader, so
+that the new leader later sends it an older snapshot.
+
+- `snapshot_on_deposed_leader` (ours): before the request, X reports a term
+  below the leader's or names no leader.
+- `stale_tail` (ours): before the request, X's last log index is above its
+  commit index.
+- `trailing_within_tail` (ours): the hook passed `trailing_logs` N, and before
+  the request X holds at least N entries past its commit index.
+- `client_on_node` (ours): before the request, at least one register process
+  is connected to X.
+- `snapshot_at_commit_with_tail` (ours): after the answer, X's last snapshot index equals its
+  commit index and its last log index is above both.
+- `leader_snapshot_below` (ours): after the answer, the leader's last snapshot
+  index is below X's.
+- `follower_compacted_ahead` (ours): `leader_snapshot_below` holds, X reports
+  itself a follower, and X's last snapshot index rose across the request.
+
+Build with `--build-arg HARNESS_BUNDLE=bundle-admin-facts`.
+
 A read pinned to node `nI` in every bundle first runs
 `UPDATE ready SET n = n + 1 WHERE k = 1` with `raft_index` through a random
 node. It polls `nI`'s `/status` until `store.db_applied_index` reaches that
@@ -750,28 +936,29 @@ state equal, so no comparison of replicas sees it; only a comparison of the
 nodes' Raft logs does.
 
 Every `/status` answer the adapter reads, for a pinned read's fence wait or
-for the check's `Applied` query, also feeds two `Always` properties (ours): a
-node's `store.db_applied_index` and its `store.raft.last_snapshot_index` never
-decrease while its process runs. The process is named by `node.start_time`,
-which rqlited sets when it starts its HTTP service, so a restart starts both
-values afresh, and an answer without the field is not compared. A correct
-follower applies entries in order and installs a leader's snapshot only when
-the leader has compacted entries the follower lacks, so a restore moves both
-values forward. rqlited keeps the old applied index until the restored
-database has replaced the old one, so a restore reports no lower value on the
-way. Answers to concurrent requests can arrive out of order, so an answer is
-compared only with the highest value among the answers that arrived before its
-request was sent. An answer that leaves an index out, as `/status` does while
-the store is not open, is not compared for that index. Each property fails at
-most once per node process and names the highest value and the lower answer.
-The drive and each check run in their own processes, each with its own highest
-values, so a property sees a regression only when one process reads the node
-before and after it. Each property fires when its own index falls. A node that
-installs a snapshot older than its own applied state fails the applied
-property, and also the snapshot property when the installed snapshot is older
-than one it held. That happens in the install and reject loop of
-hashicorp/raft, which a follower reaches when the leader sends it a snapshot
-older than one the follower took itself.
+for the check's `Applied` query, also feeds one `Always` property (ours): a
+node's `store.db_applied_index` never decreases while its process runs. The
+process is named by `node.start_time`, which rqlited sets when it starts its
+HTTP service, so a restart starts the value afresh, and an answer without the
+field is not compared. A correct follower applies entries in order and
+installs a leader's snapshot only when the leader has compacted entries the
+follower lacks, so a restore moves the applied index forward. rqlited keeps
+the old applied index until the restored database has replaced the old one,
+so a restore reports no lower value on the way. Answers to concurrent requests
+can arrive out of order, so an answer is compared only with the highest value
+among the answers that arrived before its request was sent. An answer that
+leaves the index out, as `/status` does while the store is not open, is not
+compared. The property fails at most once per node process and names the
+highest value and the lower answer. The drive and each check run in their own
+processes, each with its own highest values, so the property sees a
+regression only when one process reads the node before and after it. A node
+that installs a snapshot older than its own applied state fails it.
+
+`store.raft.last_snapshot_index` is not a state the node serves, and it can
+fall while the state does not: hashicorp/raft records it both when a local
+snapshot finishes persisting and when a remote install completes, and rqlite
+lets the two overlap, so a local snapshot that finishes after a newer install
+sets the index back.
 
 A register write is a definite failure on a dial error, an HTTP status other
 than 200 and 500, a 500 with body `leader not found`, a response error
@@ -813,25 +1000,62 @@ v10.6.2 `bundle-forward` with `ram_mib = 2048`, searches with both options on
 found a duplicated append in each of four seeds, within 2,391 to 7,192 guest
 seconds. Four seeds with both off found none in 17.6 guest hours.
 
-Node disks and their write logs live in guest memory, and a write log empties
-only when a power loss replays it, so with `ram_mib = 1024` the guest's
-out-of-memory killer ended 2 executions in 66 guest hours of v10.7.1 `bundle`
-searches, each about 1,100 to 1,200 guest seconds after the path's last power
-loss ([#992](https://github.com/pH14/harmony/issues/992)), while 12 v10.6.2
-`bundle-forward` searches with `ram_mib = 2048` lost none in 53.5 guest hours.
+Set `ram_mib = 2048` under `[runner.options]`. The node disks live in guest
+memory, and their pages grow with the distinct blocks a path writes,
+filesystem metadata and journal included, not with the size of the database.
+ext4 is formatted and mounted there without discard, so a deleted file's
+blocks keep their pages. Each node can use up to 256 MiB for its data disk and
+up to 256 MiB for its replay base, which allocates pages as compactions and
+power losses apply writes to it. The supervisor compacts a write log once a
+check finds 64 MiB in it; the log can grow past that before a check or while
+a fold runs. Allowing 64 MiB per log, three nodes come to about 1.7 GiB of
+disk pages, and with the 380 MiB of other guest memory measured below
+(anonymous, shared, slab, kernel stacks and page tables) to about 2.1 GiB,
+more than a 2048 MiB guest as well as a 1024 MiB one. 2048 MiB is headroom
+for the path lengths measured, not a bound. At `ram_mib = 1024`, where the
+guest reports 978 MiB of RAM, replays of v10.7.1 search paths applied every
+action with no out-of-memory kill, but available memory fell to 284 MiB after
+188 actions of `bundle-stepdown` and to 225 MiB after 471 actions of
+`bundle-stepdown-facts`, below the 256 MiB margin chosen for this setting.
+After the 471 actions the three filesystems reported 7 to 10 MiB used each,
+while the guest RAM left after subtracting free memory, buffers, page cache,
+anonymous memory, slab, kernel stacks and page tables, where RAM disk pages
+fall, was 361 MiB, up from 171 MiB after 100 actions. These readings fit pages
+accumulating for distinct blocks written; they leave the split among data
+disks, replay bases and logs undetermined. Reducing node disk memory is open
+work: reclaiming discarded blocks on both the data disk and the replay base,
+smaller node disks, or a replay base that shares pages with the data disk.
 
 ## etcd
 
 `targets/etcd` drives the `register` family through the etcd v3 JSON gateway
 (`/v3/kv/put`, `/v3/kv/range`, `/v3/kv/txn`) with Go's HTTP client, so no
-client library retries a request. The default `bundle` runs three members at
+client library retries a request; Go's transport only resends a request on a
+new connection when a reused connection failed before any of it was written. The default `bundle` runs three members at
 10.77.0.1-3 (client port 2379, peer port 2380) in `harness-net` namespaces
 with the four network hooks. `bundle-single` sets `HARNESS_ETCD_MEMBERS=1` and
 runs one member on 127.0.0.1 without `harness-net`, which needs two nodes.
 Data lives under `/tmp/etcd/<member>` and logs in `/tmp/etcd/<member>.log`,
 which both bundles declare with `log` lines. `bundle-single` also makes the
 member's data directory a 256 MiB node disk: etcd preallocates a 64 MiB WAL
-file. Members use etcd's default flags.
+file. Members use etcd's default flags unless the bundle adds more: `node.sh`
+passes every argument after the member index and count to etcd. `node.sh` also
+starts every member with `ETCD_VERIFY=all`, so etcd checks its own backend and
+raft invariants as it runs and panics when one fails; a failed check stops the
+member, which the harness then reports as a node that exited without an injected
+fault. That report is not made for the rest of an execution once a disk window
+has opened on the node, nor for a member that dies while it restarts after an
+injected fault and before its ready probe passes, so in both cases a failed
+check shows only as the panic in the member's log. Measured on v3.6.4 with
+three members and no node disks, the checks add no measurable wall time and
+about 5% to peak memory.
+`bundle-snapshot` runs three members with `--snapshot-count 10` and
+`--snapshot-catchup-entries 10`, so a member that falls behind by a few
+writes is sent a snapshot rather than log entries, and sets
+`HARNESS_ETCD_DEFRAGMENT=20` for the driver. etcd 3.5 does not accept
+`--snapshot-catchup-entries`, so the image build refuses a bundle that passes
+it on a 3.5 release; build it with `--build-arg HARNESS_BUNDLE=bundle-snapshot
+--build-arg ETCD_VERSION=v3.6.9` or another 3.6 release.
 
 `write` is a put, `read` is a range on one key with etcd's default
 linearizable consistency, and `cas` is a transaction that compares the value
@@ -846,14 +1070,95 @@ same fence and runs one serializable range over the keys. Each key's metadata
 is `create_revision`, `mod_revision` and `version`. `bundle-single` has one
 member, so its check skips the replica comparison. The gateway
 omits `succeeded` from a transaction whose compare failed, which is a definite
-failure. A write is a definite failure only when the dial fails; every other
-write error is indeterminate. Read errors are definite. `ready` passes once a
+failure. A write is a definite failure only when the dial fails or, with a
+defragment, its deadline passed before it was sent; every other write error is
+indeterminate. Read errors are definite. `ready` passes once a
 put succeeds through any member.
 
+`HARNESS_ETCD_WATCH=N` turns on the register family's watches (`Register.Watch`)
+over the keys from `k` to `l`. A watch streams `/v3/watch` from its start
+revision and splits its time into one to three segments drawn from the SDK
+stream. Each segment after the first goes to a newly drawn member and resumes
+from the revision after the highest delivered event, so a watch fails over the
+way a client does after its member restarts or is cut off. A segment that
+breaks hands over to the next, and events delivered before an error are kept.
+A watch that delivered nothing and met a segment error fails definitely,
+since it changes no key; one whose segments all ran to their ends succeeds,
+even with no events. A
+frame with an event that has no key or revision ends its segment with an
+error. Writes and `cas` operations return the response
+header's revision. The `history` read on `mI` finds the highest
+`mod_revision` with a serializable range on `mI`, then streams a watch from
+revision 1 on `mI` until a frame delivers that revision, keeping every event
+of the frame. `bundle-watch` is the
+three-member bundle with `--snapshot-count 10 --snapshot-catchup-entries 10`
+on each member, so a follower that falls behind is sent a snapshot, and
+`HARNESS_ETCD_WATCH=4` on its drive and check lines; like `bundle-snapshot`, it
+needs a 3.6 release.
+
+The adapter also asserts an always property of its own: a linearizable
+request's response revision is never below a revision acknowledged before the
+request was sent. Puts, the compare-and-swap transaction and ranges without
+`serializable` are linearizable. "Acknowledged before the request was sent"
+means acknowledged before the adapter samples, just ahead of the HTTP call,
+the highest header revision this process has seen in a checked answer; an
+acknowledgment that lands between the sample and the request reaching the
+wire is not part of that request's floor. When a checked answer arrives, its
+header revision is compared with the sample and then raises the highest
+revision. A compare-and-swap whose compare failed is a successful answer, so
+it is checked and can raise the highest revision. An HTTP error or an error
+body leaves the highest revision unchanged. Serializable ranges, including pinned and `replicas`
+reads, answer from one member's store, which may lag, so they are exempt. The
+highest revision belongs to one harness process, so `ready`, `drive` and each
+`check` start from zero. The property catches a stale linearizable read even
+when the key's value has not changed since, which the register check cannot
+see; it cannot see a stale value returned under a current header revision.
+
+With `HARNESS_ETCD_DEFRAGMENT` set to N, one operation of the `drive` in N,
+drawn at the `etcd.defragment` site, first sends `/v3/maintenance/defragment`
+to the operation's member; `check` and `ready` neither read nor validate the
+variable. N is 0 (off) to 65,535, the largest bound for which the draw is a
+host choice. The client waits at most 2 seconds and at most half of the
+operation's remaining time for the defragment; etcd may keep defragmenting
+after the client stops waiting. It changes no key, so it is not journaled and
+its error is ignored; an operation whose deadline passed during it fails
+definitely, because its own request was never sent. A defragment that loses
+data shows up in the pinned reads and the replica comparison when the member
+that lost it answers them before it recovers the data.
+
+The guest has one vCPU, which three members and the driver keep busy, so
+the driver's operation mix sets how fast the Raft log grows. With the default
+bundle, about 6 entries are applied per guest second with no faults. A bundle
+that needs more entries per guest second, such as one that waits for etcd 3.6's
+default snapshot count of 10,000 (100,000 in 3.5), can set two driver variables.
+`HARNESS_ETCD_WRITES_ONLY=1` makes the drive draw only writes and
+compare-and-swaps (`Register.NoReads`), plus watches when
+`HARNESS_ETCD_WATCH` is set. Linearizable reads cost a ReadIndex
+round on every member and add no entry. The check still makes its own reads: an
+unpinned read and a read pinned to each member of the register's first key,
+and the replica comparison over every key. The register checker still checks
+the writes and compare-and-swaps of the drive against those reads, and the
+revision property still checks every put and transaction of the drive. A
+stale read that would have happened during the drive and is gone by the check
+is not seen.
+`HARNESS_ETCD_KEEPALIVE=1` keeps one idle connection per member open for each
+client, rather than dialing for each operation; a connection goes to one
+member and closes with its client. The network hooks cut links between
+members, not between the driver and a member, so they do not change which
+connection a request uses. A request to a killed member that was written to a
+kept connection before the member died and gets no answer is indeterminate.
+When the kept connection had already failed before the request was written,
+Go discards it or redials, and a refused dial is definite as without
+keep-alive. With
+both variables, `--processes 16` and `--max-pause 2ms`, the members apply
+about 14 entries per guest second with no faults. More processes do not
+raise the rate further, because the vCPU is already saturated.
+
 The Dockerfile knows the source SHA-256 of `v3.5.2`, `v3.5.3`, `v3.5.4`
-(default), `v3.5.5`, `v3.5.27` and `v3.5.28`; pass `ETCD_SOURCE_SHA256` for
-other versions. Build the single-member image with
-`--build-arg HARNESS_BUNDLE=bundle-single`.
+(default), `v3.5.5`, `v3.5.27`, `v3.5.28`, `v3.6.1`, `v3.6.2`, `v3.6.4`,
+`v3.6.5`, `v3.6.8` and `v3.6.9`; pass `ETCD_SOURCE_SHA256` for other versions.
+Choose another bundle with `--build-arg HARNESS_BUNDLE=bundle-single`,
+`bundle-snapshot` or `bundle-watch`; the last two need a 3.6 release.
 
 ## Redis-Raft
 
@@ -1542,9 +1847,8 @@ container. Opt-in options:
   sequence missing on the node.
 - An rqlite pinned read trusts `db_applied_index` to count only entries the
   node's SQLite database has applied.
-- The rqlite properties that a node's applied and snapshot indexes never
-  decrease trust `node.start_time` to differ between two processes of one
-  node.
+- The rqlite property that a node's applied index never decreases trusts
+  `node.start_time` to differ between two processes of one node.
 - An etcd pinned read trusts a member to answer a put only after it has applied
   the put.
 - A Consul pinned read trusts a server's `stale` answer to come from a state

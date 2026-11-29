@@ -26,7 +26,7 @@ use crate::search::checkpoint::{
     CheckpointHeader, CheckpointPlan, CheckpointReader, SEARCH_CHECKPOINT_FORMAT,
 };
 use crate::search::choice::{
-    Choice, ChoicePlan, ChoicePlanRecord, ChoicePolicy, ChoiceSite, Chooser,
+    Choice, ChoicePlan, ChoicePlanRecord, ChoicePolicy, ChoiceRecord, ChoiceSite, Chooser,
 };
 use crate::search::continuation::CONTINUATION_IDENTIFIER;
 use crate::search::cost::ShrinkCost;
@@ -51,7 +51,7 @@ const PARENT_DRAW_LIMIT: usize = 64;
 use crate::search::parallel::{WorkerPoolError, with_worker_pool_routed};
 use crate::search::rand::RomuDuoJrRand;
 use crate::search::telemetry::{
-    CampaignTelemetry, CompletedBufferTelemetry, HostTimes, Moment, TargetCounters, now,
+    CampaignTelemetry, CompletedBufferTelemetry, HostRuns, HostTimes, Moment, TargetCounters, now,
     unix_seconds,
 };
 
@@ -130,7 +130,7 @@ pub type InitialDrawState<G> = (
     Option<DrawTableHeader>,
 );
 
-pub const CAMPAIGN_SCHEMA_VERSION: u32 = 18;
+pub const CAMPAIGN_SCHEMA_VERSION: u32 = 19;
 
 pub const CAMPAIGN_SCHEDULE_IDENTITY: &str = "jobs are selected into a deterministic sliding \
      window; each job's planned finish is the planned finish of the admission before its \
@@ -157,6 +157,7 @@ pub struct CampaignExecutionOptions {
     pub checkpoints: Option<CheckpointPlan>,
     pub placement: Option<ThreadPlacement>,
     pub interrupt: Option<&'static std::sync::atomic::AtomicBool>,
+    pub job_host_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -349,6 +350,33 @@ pub trait Reporting: CampaignTypes {
     fn checkpoint_marks(_evidence: &Self::Evidence) -> usize {
         0
     }
+    fn catalog_signals(&self, _run: &Self::Run) -> Vec<String> {
+        Vec::new()
+    }
+    fn state_record(
+        &self,
+        _run: &Self::Run,
+        _snapshot: &Self::Snapshot,
+    ) -> Option<crate::search::assertion::Record> {
+        None
+    }
+    fn observation_record(
+        &self,
+        _run: &Self::Run,
+        _observation: &Self::Observations,
+    ) -> Option<crate::search::assertion::Record> {
+        None
+    }
+    fn choice_records(
+        &self,
+        _run: &Self::Run,
+        _plan: Option<&ChoicePlan>,
+        _index: usize,
+        _action: &Self::Action,
+        _observations: &[Self::Observations],
+    ) -> Vec<ChoiceRecord> {
+        Vec::new()
+    }
     fn stream_format(&self) -> &'static str;
     fn checkpoint_format(&self) -> &'static str;
     fn workload_identity_sha256(&self) -> String;
@@ -391,6 +419,10 @@ pub trait InputPolicy: CampaignTypes {
     fn choice_policy(&self, run: &Self::Run) -> ChoicePolicy {
         let _ = run;
         ChoicePolicy::default()
+    }
+    fn untried_site(&self, run: &Self::Run, suffix: &[Self::Action]) -> u16 {
+        let _ = (run, suffix);
+        0
     }
 
     fn simpler_actions(&self, run: &Self::Run, action: &Self::Action) -> Vec<Self::Action> {
@@ -592,6 +624,9 @@ pub trait TargetExecution: CampaignTypes {
     fn execution_work(&self, target: &Self::Target) -> u64;
     fn telemetry(&self, _target: &Self::Target) -> TargetCounters {
         TargetCounters::new()
+    }
+    fn parent_rebuild_runs(&self, _target: &Self::Target) -> Option<HostRuns> {
+        None
     }
     fn planned_cost_fn(&self) -> fn(&Self::Action) -> u64;
     fn snapshot_memory_charge(snapshot: &Self::Snapshot) -> usize;
@@ -936,6 +971,28 @@ pub trait ArchiveFormatName {
     const FORMAT: &'static str;
 }
 
+pub trait ArchiveReportFormat {
+    const FORMAT: Option<&'static str>;
+}
+
+fn archive_format_matches(found: Option<&str>, expected: &str) -> Result<(), String> {
+    match found {
+        Some(format) if format == expected => Ok(()),
+        Some(format) => Err(format!(
+            "archive format is {format}; this build reads {expected}"
+        )),
+        None => Err(format!(
+            "archive names no format; this build reads {expected}"
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct ArchiveFormatProbe {
+    #[serde(default)]
+    format: Option<String>,
+}
+
 pub struct ArchiveFormat<F>(PhantomData<fn() -> F>);
 
 impl<F> Default for ArchiveFormat<F> {
@@ -974,17 +1031,9 @@ impl<F: ArchiveFormatName> Serialize for ArchiveFormat<F> {
 
 impl<'de, F: ArchiveFormatName> Deserialize<'de> for ArchiveFormat<F> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match Option::<String>::deserialize(deserializer)? {
-            Some(format) if format == F::FORMAT => Ok(Self::default()),
-            Some(format) => Err(serde::de::Error::custom(format!(
-                "archive format is {format}; this build reads {}",
-                F::FORMAT
-            ))),
-            None => Err(serde::de::Error::custom(format!(
-                "archive names no format; this build reads {}",
-                F::FORMAT
-            ))),
-        }
+        let format = Option::<String>::deserialize(deserializer)?;
+        archive_format_matches(format.as_deref(), F::FORMAT).map_err(serde::de::Error::custom)?;
+        Ok(Self::default())
     }
 }
 
@@ -1007,12 +1056,25 @@ impl<R: Read> Read for ArchiveHashReader<R> {
     }
 }
 
-impl<R: DeserializeOwned> ArchiveSource<R> {
+impl<R: DeserializeOwned + ArchiveReportFormat> ArchiveSource<R> {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
-        Self::from_reader(bytes)
+        if let Some(expected) = R::FORMAT {
+            let probe: ArchiveFormatProbe = serde_json::from_slice(bytes)?;
+            archive_format_matches(probe.format.as_deref(), expected)?;
+        }
+        Self::decode(bytes)
     }
 
-    pub fn from_reader(source: impl Read) -> Result<Self, Box<dyn Error>> {
+    pub fn from_reader(mut source: impl Read) -> Result<Self, Box<dyn Error>> {
+        if R::FORMAT.is_some() {
+            let mut bytes = Vec::new();
+            source.read_to_end(&mut bytes)?;
+            return Self::from_bytes(&bytes);
+        }
+        Self::decode(source)
+    }
+
+    fn decode(source: impl Read) -> Result<Self, Box<dyn Error>> {
         let mut reader = BufReader::new(ArchiveHashReader {
             inner: source,
             digest: Sha256::new(),
@@ -1110,6 +1172,14 @@ impl<G: Workload + ?Sized> CampaignConfig<G> {
     pub const fn stops_campaign_on_objective(&self) -> bool {
         self.stop_campaign_on_objective && self.minimize.is_none()
     }
+}
+
+#[derive(Deserialize)]
+struct CampaignStreamVersion {
+    #[serde(default)]
+    schema_version: Option<u32>,
+    #[serde(default)]
+    format: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1287,6 +1357,8 @@ pub struct CampaignCancelRecord {
     pub suffix_limit: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shrink: Option<ShrinkSelectionRecord>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub untried_site: u16,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1458,6 +1530,10 @@ pub struct TreeImportCounts {
 }
 
 fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_zero_u16(value: &u16) -> bool {
     *value == 0
 }
 
@@ -1953,6 +2029,7 @@ pub(crate) struct CoordinatorCore<G: Workload + ?Sized> {
     shrink: Option<minimize::ShrinkState>,
     choices: Option<ChoicePolicy>,
     declared: Vec<(u16, u32)>,
+    without_default: Vec<u16>,
 }
 
 impl<G: Workload + ?Sized> CoordinatorCore<G> {
@@ -2009,6 +2086,7 @@ impl<G: Workload + ?Sized> CoordinatorCore<G> {
             shrink: None,
             choices,
             declared: ChoiceSite::declared_contrary(&sites),
+            without_default: ChoiceSite::sites_without_default(&sites),
         }
     }
 
@@ -2018,31 +2096,38 @@ impl<G: Workload + ?Sized> CoordinatorCore<G> {
         parent_index: usize,
         mutation_seed: u64,
         campaign_seed: u64,
-        untried: bool,
+        untried_site: Option<u16>,
     ) -> Option<ChoicePlan> {
         let policy = self.choices?;
         let parent = self
             .archive
             .choice_profile(parent_index)
             .unwrap_or_else(|| policy.root_profile(campaign_seed));
-        let untried = if policy.untried_first && untried {
-            self.archive.take_choice_job(parent_index)
-        } else {
-            None
-        };
+        let untried_site = untried_site.filter(|_| policy.untried_first);
+        let untried =
+            untried_site.and_then(|site| self.archive.take_choice_job(parent_index, site));
         let held = self
             .archive
             .last_action(parent_index)
             .map(|action| workload.action_choices(action))
             .unwrap_or_default();
-        Some(ChoicePlan::new(
+        let mut plan = ChoicePlan::new(
             &policy,
             parent,
             mutation_seed,
             untried,
             held,
             self.declared.clone(),
-        ))
+        )
+        .with_permuted_sites(
+            &self.without_default,
+            campaign_seed,
+            self.archive.entries[parent_index].id,
+        );
+        if untried.is_some() {
+            plan.untried_site = untried_site.unwrap_or(0);
+        }
+        Some(plan)
     }
 
     pub(crate) fn admit_choice_profile(
@@ -5669,11 +5754,20 @@ where
     let duration_memory_reserve = DurationPolicies::<G::Key>::memory_reserve_bytes();
     let text = std::str::from_utf8(stream_bytes)?;
     let mut lines = text.lines();
-    let header: CampaignStreamHeader<DrawTableHeader> =
-        serde_json::from_str(lines.next().ok_or("campaign stream is empty")?)?;
-    if header.schema_version != CAMPAIGN_SCHEMA_VERSION {
+    let header_line = lines.next().ok_or("campaign stream is empty")?;
+    let version: CampaignStreamVersion = serde_json::from_str(header_line)?;
+    if version.schema_version != Some(CAMPAIGN_SCHEMA_VERSION) {
         return Err("campaign stream schema version is not recognized".into());
     }
+    if version.format.as_deref() != Some(workload.stream_format()) {
+        return Err(format!(
+            "campaign stream format is {}; this build reads {}",
+            version.format.as_deref().unwrap_or("missing"),
+            workload.stream_format()
+        )
+        .into());
+    }
+    let header: CampaignStreamHeader<DrawTableHeader> = serde_json::from_str(header_line)?;
     if header.preference_portfolio != preference_portfolio_identifier(workload.key_shape()) {
         return Err("campaign stream preference portfolio does not match the key".into());
     }
@@ -5685,14 +5779,6 @@ where
     }
     if header.work_budget == Some(0) {
         return Err("recorded work budget must be nonzero".into());
-    }
-    if header.format != workload.stream_format() {
-        return Err(format!(
-            "campaign stream format is {}; this build reads {}",
-            header.format,
-            workload.stream_format()
-        )
-        .into());
     }
     let origin_fields_match = header.origin_checkpoint_policy_changes.is_empty()
         && match header.origin_kind.as_str() {
@@ -5782,6 +5868,7 @@ where
             SelectorPath,
             Option<CampaignSpliceRecord>,
             Option<ShrinkSelectionRecord>,
+            u16,
         ),
     >::new();
     let mut replay_cancelled = 0_u64;
@@ -5803,6 +5890,7 @@ where
                             cancel.selector.path,
                             cancel.splice.clone(),
                             cancel.shrink,
+                            cancel.untried_site,
                         ),
                     )
                     .is_some()
@@ -5823,6 +5911,7 @@ where
                             job.selector.path,
                             job.splice.clone(),
                             job.shrink.as_deref().copied(),
+                            job.choices.map_or(0, |choices| choices.untried_site),
                         ),
                     )
                     .is_some()
@@ -5862,9 +5951,13 @@ where
         .values()
         .map(|record| record.5)
         .collect::<Vec<_>>();
+    let replay_job_untried_sites = replay_job_reservations
+        .values()
+        .map(|record| record.6)
+        .collect::<Vec<_>>();
     let replay_job_splices = replay_job_reservations
         .into_values()
-        .map(|(_, _, seed, path, splice, _)| (seed, path, splice))
+        .map(|(_, _, seed, path, splice, _, _)| (seed, path, splice))
         .collect::<Vec<_>>();
     let replay_job_metadata = replay_job_parents
         .iter()
@@ -6216,7 +6309,8 @@ where
                 parent_index,
                 *mutation_seed,
                 header.campaign_seed,
-                !matches!(splice, Some(CampaignSpliceRecord::Tail { .. })),
+                (!matches!(splice, Some(CampaignSpliceRecord::Tail { .. })))
+                    .then_some(replay_job_untried_sites[job_slot]),
             )
         };
         replay_choice_plans.insert(job_slot, choices);
@@ -6690,6 +6784,15 @@ where
                     )
                     .into());
                 }
+                if let Some(plan) = job.choices.filter(|plan| plan.untried.is_some())
+                    && workload.untried_site(&replay_run, &suffix) != plan.untried_site
+                {
+                    return Err(format!(
+                        "replayed job {} asks its first choice at another untried site",
+                        job.sequence
+                    )
+                    .into());
+                }
                 let job_execution_work_before = workload.execution_work(&target);
                 let result = workload.execute_job_certified(
                     &replay_run,
@@ -7030,7 +7133,8 @@ where
                             parent_index,
                             *mutation_seed,
                             header.campaign_seed,
-                            !matches!(splice, Some(CampaignSpliceRecord::Tail { .. })),
+                            (!matches!(splice, Some(CampaignSpliceRecord::Tail { .. })))
+                                .then_some(replay_job_untried_sites[next_slot]),
                         )
                     };
                     replay_choice_plans.insert(next_slot, choices);
@@ -7088,7 +7192,17 @@ where
                 verify_selector_preference(&cancel.selector, workload.key_shape())?;
                 replay_selections.remove(&slot);
                 replay_ceilings.remove(&slot);
-                replay_choice_plans.remove(&slot);
+                if replay_choice_plans
+                    .remove(&slot)
+                    .flatten()
+                    .map_or(0, |plan| plan.untried_site)
+                    != cancel.untried_site
+                {
+                    return Err(
+                        "recorded cancelled job names an untried site its rebuilt plan does not count"
+                            .into(),
+                    );
+                }
                 replay_continuations.remove(&slot);
                 replay_chain_jobs.remove(&slot);
                 core.finish_suffix_job(cancel.parent_id, replay_job_suffix_limits[slot]);
@@ -7290,6 +7404,7 @@ mod tests {
         selections: std::sync::atomic::AtomicUsize,
         hang_divisor: std::sync::atomic::AtomicU8,
         suffix_actions: Option<usize>,
+        host_runs: bool,
     }
 
     #[derive(Default)]
@@ -7330,6 +7445,10 @@ mod tests {
         entries: Vec<ArchiveEntryReport<TestAction, TestKey, ()>>,
         #[serde(default)]
         marker: u8,
+    }
+
+    impl super::ArchiveReportFormat for TestArchiveReport {
+        const FORMAT: Option<&'static str> = None;
     }
 
     struct TestWorkload {
@@ -7755,6 +7874,18 @@ mod tests {
                 "work".to_owned(),
                 target.execution_work,
             )])
+        }
+        fn parent_rebuild_runs(
+            &self,
+            target: &Self::Target,
+        ) -> Option<crate::search::telemetry::HostRuns> {
+            self.targets
+                .as_ref()
+                .filter(|targets| targets.host_runs)
+                .map(|_| crate::search::telemetry::HostRuns {
+                    actions: target.execution_work,
+                    ns: target.execution_work,
+                })
         }
         fn apply_action(
             &self,
@@ -9781,7 +9912,7 @@ mod tests {
         assert!(error.contains("suffix limit"), "{error}");
     }
 
-    const RECORDED_HEADER: &str = r#"{"schema_version":18,"format":"campaign-v1","campaign_seed":7,
+    const RECORDED_HEADER: &str = r#"{"schema_version":19,"format":"campaign-v1","campaign_seed":7,
 "schedule_policy":"planned_finish_window_2_v6","progress_policy":"mechanical_watermark_bounded_1024_v2",
 "host":"box","origin_kind":"genesis","origin_path":null,"origin_archive_sha256":null,
 "resume_input_sha256":"ab","resume_actions":0,"execution_budget":10,"stop_rollout_on_objective":true,"stop_campaign_on_objective":true,"wall_budget_seconds":null,
@@ -11289,8 +11420,8 @@ mod tests {
         let line = r#"{"event":"job","sequence":1,"reservation":1,"parent_id":0,"mutation_seed":9,
 "execution_work":12,"result_sha256":"ef","decisions":[],"mixture_weight":128,"splice_weight":128,
 "selector":{"path":"tiers","tier_rank":0},
-"draw_checkpoint_before":{"records":3,"retained_successes":1,"table_sha256":"aa"},
-"draw_checkpoint_after":{"records":4,"retained_successes":2,"table_sha256":"bb"}}"#
+"draw_checkpoint_before":{"records":3,"retained_successes":1,"table_sha256":"aa","weighted_sites":2},
+"draw_checkpoint_after":{"records":4,"retained_successes":2,"table_sha256":"bb","weighted_sites":2}}"#
             .replace('\n', "");
         let record: CampaignStreamRecord<EmpiricalStepCheckpoint> =
             serde_json::from_str(&line).expect("record parses");
@@ -11308,6 +11439,7 @@ mod tests {
                 records: 3,
                 retained_successes: 1,
                 table_sha256: "aa".to_owned(),
+                weighted_sites: 2,
             })
         );
         let written = serde_json::to_value(&job).expect("job serializes");
@@ -11355,6 +11487,83 @@ mod tests {
         let round_trip: CampaignJobRecord<EmpiricalStepCheckpoint> =
             serde_json::from_slice(&written).expect("job round-trips");
         assert_eq!(round_trip, job);
+    }
+    #[test]
+    fn job_host_records_leave_the_stream_unchanged() {
+        let config = CampaignConfig {
+            campaign_seed: 53,
+            workers: 2,
+            execution_budget: 400,
+            host: "test".to_owned(),
+            wall_budget: None,
+            stop_rollout_on_objective: false,
+            stop_campaign_on_objective: false,
+            archive_entry_limit: 32,
+            window: 4,
+            memory_budget_mib: Some(8),
+            materialize_final_artifacts: true,
+            run: (),
+            mixture: DrawMixture::EnergySplice { scale: 6 },
+            retention: RetentionPolicy::Unprobed,
+            objective_witness_path: None,
+            minimize: None,
+        };
+        let path =
+            std::env::temp_dir().join(format!("dissonance-job-host-{}.jsonl", std::process::id()));
+        let run = |host: bool| {
+            let workload = TestWorkload {
+                bootstrap_objective: false,
+                targets: Some(Arc::new(LiveTargets {
+                    host_runs: host,
+                    ..LiveTargets::default()
+                })),
+            };
+            let mut stream = Vec::new();
+            let outcome = run_campaign_checkpointed_with_options(
+                &workload,
+                &config,
+                &CampaignOrigin::Genesis,
+                &mut stream,
+                None,
+                CampaignExecutionOptions {
+                    job_host_path: Some(path.clone()),
+                    ..CampaignExecutionOptions::default()
+                },
+            )
+            .expect("campaign runs");
+            let lines = std::fs::read_to_string(&path).expect("host file is written");
+            (outcome, stream, lines)
+        };
+        let (plain, plain_stream, plain_lines) = run(false);
+        let (hosted, hosted_stream, hosted_lines) = run(true);
+        let _ = std::fs::remove_file(&path);
+        assert!(plain_lines.is_empty());
+        assert_eq!(plain_stream, hosted_stream);
+        assert_eq!(plain, hosted);
+        let jobs = job_lines(&hosted_stream);
+        let records = hosted_lines
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<crate::search::telemetry::JobHostRecord>(line)
+                    .expect("host record parses")
+            })
+            .collect::<Vec<_>>();
+        assert!(!jobs.is_empty());
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| (record.sequence, record.reservation))
+                .collect::<Vec<_>>(),
+            jobs.iter()
+                .map(|(_, job)| (job.sequence, job.reservation))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            records
+                .iter()
+                .zip(&jobs)
+                .all(|(record, (_, job))| record.parent_rebuild.actions == job.execution_work)
+        );
     }
     #[test]
     fn cell_interval_accounting_leaves_the_draws_unchanged() {
@@ -11523,6 +11732,7 @@ mod tests {
                 },
                 0,
                 String::new(),
+                None,
             ))
         };
         let mut buffer =
@@ -12261,6 +12471,27 @@ mod tests {
                 .expect_err("replay certified a cancelled selector outside the selection history")
                 .to_string();
         assert!(error.contains("tier rank"), "{error}");
+    }
+
+    #[test]
+    fn replay_rejects_a_cancel_naming_an_untried_site_its_plan_does_not_count() {
+        let (_, stream) = objective_stop_run();
+        let text = String::from_utf8(stream).unwrap();
+        let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let cancel = lines
+            .iter()
+            .position(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["event"] == "cancel"
+            })
+            .expect("a cancel record");
+        let mut record: serde_json::Value = serde_json::from_str(&lines[cancel]).unwrap();
+        record["untried_site"] = serde_json::json!(1);
+        lines[cancel] = serde_json::to_string(&record).unwrap();
+        let error =
+            replay_campaign_checkpointed(&replaying(1), lines.join("\n").as_bytes(), None, None)
+                .expect_err("replay accepted a cancel whose plan counts no untried ordinal")
+                .to_string();
+        assert!(error.contains("untried site"), "{error}");
     }
 
     #[test]

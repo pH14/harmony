@@ -20,7 +20,7 @@ pub fn replay_certificate(
     failed: bool,
 ) -> Result<[u8; 32], String> {
     postcard::to_allocvec(&(
-        "fault-replay-endpoint-v4",
+        "fault-replay-endpoint-v6",
         execution_contract::Assurance::ordinary().identity(),
         control_proto::EventHistory::VERSION,
         hash,
@@ -427,6 +427,9 @@ impl searcher::search::snapshot_codec::CheckpointSnapshot for crate::target::Fau
         budget.reserve(self.accumulator.heap_bytes())?;
         budget.array::<crate::target::ParkLanding>(self.observation.parks.capacity())?;
         budget.array::<crate::target::ParkRead>(self.observation.park_reads.capacity())?;
+        budget.array::<crate::target::ParkedPause>(self.observation.parked_pauses.capacity())?;
+        budget.array::<crate::target::RolePause>(self.observation.role_pauses.capacity())?;
+        budget.array::<crate::target::EdgeSite>(self.observation.edge_sites.capacity())?;
         if let Some(check) = &self.observation.check {
             budget.array::<String>(check.points.capacity())?;
             for point in &check.points {
@@ -438,6 +441,9 @@ impl searcher::search::snapshot_codec::CheckpointSnapshot for crate::target::Fau
             budget.array::<u8>(name.capacity())?;
             budget.array::<u8>(outcome.message.capacity())?;
             budget.array::<u8>(outcome.location.capacity())?;
+            if let Some(details) = &outcome.failure_details {
+                budget.array::<u8>(details.capacity())?;
+            }
         }
         for node in self.history.nodes() {
             if !budget.shared(
@@ -469,7 +475,7 @@ struct SnapshotEndpoint {
 impl searcher::search::snapshot_codec::SnapshotCodec<crate::target::FaultSnapshot>
     for FaultSnapshotCodec
 {
-    const FORMAT: &'static str = "fault-history-dag-v3";
+    const FORMAT: &'static str = "fault-history-dag-v7";
     type DecodeState = std::collections::BTreeMap<[u8; 32], FaultHistory>;
     fn encode(
         snapshot: &crate::target::FaultSnapshot,
@@ -905,10 +911,17 @@ mod tests {
         let base = charge(&snapshot);
         snapshot.observation.parks = Vec::with_capacity(31);
         snapshot.observation.park_reads = Vec::with_capacity(47);
+        snapshot.observation.parked_pauses = Vec::with_capacity(13);
+        snapshot.observation.role_pauses = Vec::with_capacity(17);
+        snapshot.observation.edge_sites = Vec::with_capacity(19);
         snapshot.observation.check = Some(crate::target::CheckEvidence {
             points: Vec::with_capacity(11),
             ..Default::default()
         });
+        let pauses = snapshot.observation.parked_pauses.capacity()
+            * size_of::<crate::target::ParkedPause>()
+            + snapshot.observation.role_pauses.capacity() * size_of::<crate::target::RolePause>()
+            + snapshot.observation.edge_sites.capacity() * size_of::<crate::target::EdgeSite>();
         let points = &mut snapshot.observation.check.as_mut().unwrap().points;
         let mut point = String::with_capacity(8192);
         point.push_str("check point");
@@ -916,6 +929,7 @@ mod tests {
         let vectors = snapshot.observation.parks.capacity()
             * size_of::<crate::target::ParkLanding>()
             + snapshot.observation.park_reads.capacity() * size_of::<crate::target::ParkRead>()
+            + pauses
             + points.capacity() * size_of::<String>()
             + points[0].capacity();
         assert_eq!(charge(&snapshot) - base, vectors);
@@ -931,6 +945,7 @@ mod tests {
                     passed: true,
                     failed: false,
                     holds: None,
+                    failure_details: None,
                 },
             );
         }
@@ -1030,7 +1045,7 @@ mod tests {
         let mut input = &bytes[8..];
         let (_, codec, entries): (String, String, u64) =
             postcard::from_bytes(&frame(&mut input)).unwrap();
-        assert_eq!(codec, "fault-history-dag-v3");
+        assert_eq!(codec, "fault-history-dag-v7");
         assert_eq!(entries, 132);
         let mut rows = std::collections::BTreeSet::new();
         let mut endpoints = 0;
@@ -1359,7 +1374,7 @@ mod tests {
         let hash = [17; 32];
         let history = (0, [0; 32]);
         let expected = postcard::to_allocvec(&(
-            "fault-replay-endpoint-v4",
+            "fault-replay-endpoint-v6",
             execution_contract::Assurance::ordinary().identity(),
             control_proto::EventHistory::VERSION,
             hash,

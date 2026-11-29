@@ -4,10 +4,12 @@ pub mod bundle;
 pub mod disk;
 pub mod evidence;
 pub mod memory;
+pub mod page;
 pub mod process;
 pub mod reconcile;
 pub mod recovery;
 pub mod regs;
+pub mod role;
 pub mod supervise;
 
 pub use bundle::{Bundle, BundleError, HookSpec, NodeSpec, parse_bundle};

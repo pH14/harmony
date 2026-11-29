@@ -232,8 +232,7 @@ timing:
 | `Wait(ticks)` | the workload runs undisturbed |
 | `EndFaults(ticks)` | every standing window still open at the action's start closes there, including each `EventKill` window, fired or not, which disarms a kill that has not fired; the workload then runs undisturbed; never drawn, only applied by the settle phase |
 | `EventKill(node, rarity, ticks)` | an instrumented runtime kills the node at a selected event, reporting the claimed site before termination |
-| `EventPark(node, edges, hold, ticks, target)` | an instrumented runtime holds the thread whose instrumented edge brings the count since arming to `edges`, for the hold, then counts again from zero until the window closes; each edge counts one over its site's visit count, and an optional target range of module offsets limits the count to edges whose site falls in it; `edges` is drawn log-uniform from 1 through `(1 << 14) - 1`, and the hold is drawn log-uniform in whole ticks from one tick through the window |
-| `EventParkFromArm(node, edges, hold, ticks, target)` | as `EventPark`, except that each counted edge counts one, so the thread whose `edges`-th counted edge after the arm comes is held; never drawn on its own, only added after a `Pause` under `resume_park` |
+| `EventPark(node, edges, hold, ticks, target)` | an instrumented runtime holds the thread whose instrumented edge brings the count since arming to `edges`, for the hold, then counts again from zero until the window closes; each edge counts one over its site's visit count, or one under a target one offset wide, and an optional target range of module offsets limits the count to edges whose site falls in it; `edges` is drawn log-uniform from 1 through `(1 << 14) - 1`, and the hold is drawn log-uniform in whole ticks from one tick through the window |
 | `Kill(node, ticks)` | the node is killed when the window opens and started when it closes |
 | `KillAll(ticks)` | every node goes down, as in a host crash, and every node starts when the window closes; drawn only for bundles with more than one node |
 | `PowerLoss(node, ticks)` | the node goes down for the window as in `Kill`, and its disk keeps only the writes that reached it before its last cache flush, plus a prefix of the later writes chosen by the action's `choice`; drawn only for a node with a `disk` line |
@@ -241,7 +240,8 @@ timing:
 | `DiskError(node, ticks)` | every read, write and flush on the node's disk fails with `EIO` for the window; drawn only for a node with a `disk` line |
 | `DiskStall(node, ticks)` | every request to the node's disk waits until the window closes; drawn only for a node with a `disk` line |
 | `DiskCorrupt(node, ticks)` | the node is killed, one bit flips in a block it wrote since its disk was last cut, and it comes back after a quarter of the window, as in `Restart`; drawn only for a node whose `disk` line has the `checksummed` flag |
-| `Pause(node, ticks)` | the node is stopped for the window, then continued |
+| `Pause(node, ticks)` | the node is stopped for the window, then continued; a role pause's window starts with the role lead |
+| `PauseParked(node, edges, hold, ticks, target)` | a parked pause (ours): the node is stopped for `ticks`, and from the resume a park counts for another `ticks`, so the action's window is twice `ticks`, plus the role lead for a role pause; the park counts one per edge from the resume, so the thread whose `edges`-th counted edge after the resume comes is held for the hold, with the optional target as in `EventPark`; never drawn on its own, only in place of a `Pause` under `resume_park` |
 | `Restart(node, ticks)` | the node is killed and comes back after a quarter of the window, at least one tick |
 | `Hook(id, ticks)` | the supervisor runs that hook once when its window opens; the window lasts the action's duration, or with the `hold_hooks` option its duration times 1, 2, 4 or 8, set by the top two bits of the action's `choice`, so it can overlap the actions after it; in a bundle with a `heal` line, every other hook is a cut, and when the last open cut window closes the supervisor runs the heal hook if a cut is still in force |
 | `Clock(node, offset_ms, rate_ppm, ticks)` | the node's wall clock steps by the offset and then moves by the rate in parts per million of guest time for the window, then returns to guest time; drawn only for VM execution |
@@ -352,7 +352,12 @@ The target identity includes `hold_hooks`, so held and unheld executions share
 no cached snapshot. A replay holds hooks as its config says, so a held
 search's actions replay as searched only under the search's config.
 
-Both are off by default because both take away the quiet time that a
+The option `untried_first_nodes` turns on the `fault.node` choice site
+described below. It is off unless the workload sets it to `true`, the
+vocabulary identifier names it when it is on, and with it off a search draws
+exactly what it draws without the site.
+
+Both hook options are off by default because both take away the quiet time that a
 readiness property needs. Garage's `workload becomes ready within 30 seconds
 after faults end` fails only when the workload stays not ready through 30
 seconds with no fault in force, and the supervisor counts an open hook window
@@ -372,25 +377,83 @@ rqlite's searches turn both on
 ([harness README](../harness/README.md#rqlite)).
 
 The option `resume_park`, a list of sites, is off when absent. When it is
-present, every `Pause(node, ticks)` in a drawn suffix, and a `Pause` that ends
-the input a suffix extends, is followed by an `EventParkFromArm` on the same
-node, unless the next action already is one. The supervisor continues the node
-when the pause window closes and queues the park's arm command in the same
-step. The runtime's control thread arms the park when it reads that command,
-after it answers any status request sent while the node was stopped, so the
-resumed process runs briefly before the park counts its edges, and a visit to
-the site in that time is not counted. A replay of the input repeats that
-interval. The search's suffix limit can cut a suffix between a `Pause` and its
-park: that job ends at the resume without the park, the settle phase after it
-runs without one, and a suffix drawn from its endpoint starts with one. With
-sites listed, the park aims at one of them, picked uniformly, with `edges` 1.
-With an empty list it counts every edge, with `edges` `2^j` for `j` drawn
-uniformly from 0 through 10. Its hold is drawn as for `EventPark`. These draws
-use their own generator seeded from the job's mutation seed, so every other
-action of the suffix is the one drawn without the option. A park is added only
-on a node whose runtime announced readiness. The option needs an image with
-the instrumented event runtime and `pause` among the drawn kinds, and the
+present, every `Pause(node, ticks)` in a drawn suffix on a node whose runtime
+announced readiness is drawn as a `PauseParked` on that node with the same
+`ticks`, coverage quantum and `choice`, and a retained `PauseParked` on a node
+whose runtime has not announced readiness becomes a plain `Pause`. With sites
+listed, the park aims at one of them, picked uniformly, with `edges` 1. With
+an empty list it counts every edge, with `edges` `2^j` for `j` drawn uniformly
+from 0 through 10. Its hold is drawn as for `EventPark`. These draws use their
+own generator seeded from the job's mutation seed, so every other action of
+the suffix is the one drawn without the option. The option needs an image
+with the instrumented event runtime and `pause` among the drawn kinds, and the
 vocabulary identifier records it with its sites.
+
+A parked pause is one action, so an expansion still returns one action per
+draw and the search's suffix limit counts it once: no limit can separate the
+pause from its park. Its standing windows are the pause for the first half of
+its window and an event park with the at-resume flag for the second half; a
+role pause's first window also holds the lead before its pause.
+Under `resume_park` the host adds a `park-page` line to the supervisor bundle
+at preparation, unless the bundle already has one, so every node process gets
+the park page. The line goes into the bundle the host was given or, when it was
+given none, into a copy of the image's own, which costs one more preparation
+pass; without `resume_park` preparation is unchanged. A `run` or `branch`
+whose action input holds a `PauseParked` is refused unless its bundle has the
+line. The supervisor writes the park to the page while the node is stopped and
+continues it after the write, so the first instrumented visit after the resume
+counts toward the park
+([supervisor README](../../consonance/harmony-linux/supervisor/README.md#parked-pause),
+[runtime README](runtime/README.md#park-page)). A replay repeats it. Shrinking
+offers three simpler forms of a `PauseParked(t)`: a `Wait` over its whole
+window (`2t`, plus the lead for a role pause) when that fits a wait's tick
+count, the plain `Pause(node, t)`, and a `PauseParked(t/2)`. The shrink cost
+counts a parked pause's whole window.
+
+A parked pause can still run as a plain pause: the supervisor writes no record
+when the node has not stopped within its wait or has exited, and a node whose
+instrumented process is not the spawned process never adopts one. Each parked
+pause therefore ends with one supervisor SDK line naming its outcome (`fired`,
+`expired`, `unadopted`, `cleared_in_batch`, `not_stopped`, `not_running` or
+`retired`, defined in the supervisor README). The host keeps each line with
+the observation it arrived in, trimmed to the action like park landings, and
+`parked_pauses` in `campaign-summary.json` and the archive report counts them
+by outcome; the map is absent when no parked pause ran.
+
+A bundle with a `role` line draws role pauses (ours) in place of node-indexed
+ones. Every drawn `Pause`, and so every `PauseParked` made from one under
+`resume_park`, targets the reserved node id `ROLE_NODE` (`u16::MAX - 1`, shown
+as `Pause[65534, …]`) instead of the node the draw picked; the draw still
+consumes the same random words, so every other drawn action of the suffix and
+the pause's length are the ones a bundle without the line draws. Parks and holds
+come from a separate stream that each pause made parked consumes, so where a
+node-indexed pause would be parked and the role pause is not (some node not
+yet ready), the later parks and holds of that suffix differ.
+A role pause action starts with a lead of `ROLE_LEAD_TICKS` (128 supervisor
+ticks) before its drawn pause, so its duration is the lead plus what the same
+node-indexed action takes. Its pause window stands from the action's start and
+carries the drawn length, so the supervisor resolves the node in the guest
+during the lead, by running the line's command, and pauses it at the end of the
+window for the drawn length, less any time the answer took past the lead. An
+`EndFaults` that cuts the window shortens the carried length by the same
+amount, so a cut inside the lead leaves no pause. A pause the supervisor cannot
+resolve runs as a wait of the whole action's length ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#role-pause)).
+The duration policy identifier is `adaptive_action_ticks_v4`.
+A role `Pause` becomes a `PauseParked` only when every node's runtime has
+announced readiness, because the host cannot know which node the guest will
+name. Kills, restarts, disk and clock faults keep their node index. The
+vocabulary identifier records the line as the option `role_pauses`. Each
+resolution's SDK line is kept with its observation as `role_pauses`, the
+resolved node or none, trimmed to the action like parked-pause outcomes.
+
+Without `resume_park` the host draws what it drew before the parked pause:
+the draw-path tests pin the default draw path's suffix digests and a pause's
+key and encodings, and a default search with this host on a given guest and
+image writes the same job and settle lines as one with the previous host. A
+default search's guest timeline on a guest that carries the park page code is
+not shown unchanged, and comparing searches cannot show it: a guest and image
+rebuilt from unchanged sources in another directory already move a search's
+timeline from its first execution (#1141).
 
 Every action also records a 64-bit `choice`, drawn when the search draws the
 action and kept when a retained action is reused. Each action starts with a
@@ -409,9 +472,10 @@ continuations.
 
 A guest driver's `sdk.Below(site, n)` asks a choice under fault-policy's
 `CHOICE_NAMESPACE` ([harness kit](../harness/README.md)), and the package
-answers it (ours). The faults workload offers the searcher one choice site,
-`guest`, so every drawn job carries the searcher's `ChoicePlan` with its
-CONTRARY rate, hold probability and untried ordinal. The `guest` site declares
+answers it (ours). The faults workload offers the searcher the choice site
+`guest`, and with `untried_first_nodes` a second site, `fault.node`, so every
+drawn job carries the searcher's `ChoicePlan` with its CONTRARY rate, hold
+probability and untried ordinal. The `guest` site declares
 no rate of its own (`ChoiceSite::with_contrary`), so the plan's `declared`
 list is empty. Because a guest asks at
 moments and with option counts only the guest knows, and an action must stay
@@ -435,6 +499,46 @@ debug terminal takes every default. In text, an action without `GuestChoices`
 omits the field; the binary encoding that history digests and snapshot records
 use always carries it.
 
+The `fault.node` site (ours) is the target node of a fault, asked on the host.
+Its labels are node ids, as in the action text form `Pause[1, …]`, because
+the vocabulary keeps no node names. A freshly drawn `Kill`, `Pause`, `PauseParked`,
+`Restart` or `Clock` action offers every node, `PowerLoss`, `DiskError` and
+`DiskStall` offer the nodes with a disk, and `DiskCorrupt` offers the
+checksummed ones. A role pause offers no node, so it is never asked and writes
+no row. An event kind keeps its drawn node, because the node comes
+from runtime readiness. A `PauseParked` offers every node, and its park moves
+with the answer; after the node is resolved, a `PauseParked` on a node whose
+runtime had not announced readiness at the parent runs as a plain `Pause`, as
+does one a splice brings to such a node. `execute_job` resolves each such action
+before it stamps `GuestChoices`, with one host `Chooser` per job built from
+the plan with hold zero. It calls `Chooser::draw` over the offer with the
+lowest offered node as the default and weight one on the node the draw
+picked and zero on the others. The draw is uniform over the offer, so the
+lowest node is the default only because `Chooser::draw` takes one, and the
+site is declared with `ChoiceSite::without_default`. The first ask of a job
+therefore takes the node at the plan's untried ordinal in its parent's
+permutation of the offer while one remains untried: the first such job at a
+parent takes a uniform node, as the draw does, and jobs at one parent whose
+first actions have the same offer take distinct nodes while their ordinals
+are below the offer's size. Kinds with different offers share the parent's
+count and each walks its own permutation, so a `Pause` and a `DiskError` can
+take the same node before either offer is exhausted, and ordinals spent on
+disk faults can leave later `Kill` jobs past the end of their offer, where
+they keep their drawn node. Every other ask answers the drawn node, so the
+draw's random word and arithmetic decide it as they do with the site off.
+When the suffix's first action asks this
+site, `InputPolicy::untried_site` names `fault.node`, so the job's untried
+ordinal counts only the parent's jobs that started at `fault.node` and the
+host takes it. Otherwise it names site 0, and the ordinal comes from the
+parent's shared count and goes to the guest's first stamped action, as with
+the site off. The stored action holds the answer, so replay asks nothing.
+The offer depends only on the kind and the vocabulary. At resolve time the
+host also has the parent's `alive` mask from the supervisor, so `Kill` and
+`Pause` could offer running nodes and `Restart` stopped ones; the offer does
+not use it. The faults workload resolves in its own `execute_job`, not
+through `TargetExecution::resolve_action`, because the offer needs the run's
+vocabulary.
+
 A recorded input can pin answers: `{"actions": [...], "answers": [{"step": 3,
 "choice": 12, "label": 1}]}` replaces the answer to guest choice 12 (counting
 from 0 within the action) of step 3 (counting actions from 1, as replay steps
@@ -446,12 +550,39 @@ part of the target identity, `branch` moves them onto its continuation,
 `search --from` keeps those within its prefix, its `bug-N.json`, `hang-N.json`,
 `failure-N.json` and `first-bug-input.json` carry the answers within their
 actions, and `shrink` refuses a run that has them. Each replay step counts its guest
-choices (`choices`, absent when zero), and `debug run`, `replay` and `branch`
-write every choice to `choices.jsonl` beside `report.json`: the run, step,
-choice ordinal, decision moment, guest clock, site, option count, default,
-what the `Chooser` took, the label applied, and `answered` when an input
-answer replaced it. A search writes no per-choice records; an action served
-from the snapshot cache has none either.
+choices (`choices`, absent when zero), and `debug run` and `replay` write every
+choice of the run, and `branch` every choice of its continuation, to
+`choices.jsonl` beside `report.json`: the run, step,
+who asked (`asker`), choice ordinal, decision moment, guest clock, site,
+option count, default, what the `Chooser` took, the label applied, and
+`answered` when an input answer replaced it. Host and guest choices share
+this row. `asker` is `action` for a host site and `{"process": pid}` for a
+guest draw, the pid being the upper half of the guest's request id. A host
+row has no choice ordinal, lists its `offered` labels and counts them as its
+options, has guest clock zero, and comes first among its step's rows; the
+run writes one from the stored action for every applied action of a kind
+with a `fault.node` offer, whether or not a `Chooser` picked the node. Event
+kinds have no offer and no row. Pins address guest rows only, and a host answer changes when the
+input's action names another node. A search writes no per-choice records
+unless the environment variable `HARMONY_FAULTS_CHOICE_RECORD` names a file:
+each freshly drawn node fault of a job with a plan, a `Pause` under
+`resume_park` included, then appends its host row there, with the parent's
+path length (`depth`) and, when the first ask took the untried node, the
+untried ordinal, like the settle record below. With `untried_first_nodes`
+off the row holds the drawn node, so both arms of a comparison write the same
+rows. An action served from the snapshot cache has no guest
+rows.
+
+For the searcher's stall report, `Reporting::state_record` and
+`Reporting::observation_record` give a snapshot's or an action's record
+through `FaultKeys::record`, and `Reporting::choice_records` rebuilds the host
+`fault.node` row the job wrote for an action, from the stored action. A job
+writes that row only with a choice plan and only for an action that targets a
+node and had no guest choices when drawn. The job stamps every such action
+with `GuestChoices::from_plan` for its plan and index, so an action whose
+guest seed matches that stamp is one the job asked; an action copied with its
+earlier guest choices is not. Guest rows stay in the target: a guest site's index is the
+order of its first ask inside one action, so it names no declared site.
 
 Unrecorded standing-service questions stop at an explicit decision. The fault
 client derives an answer from the action's configuration and resumes through a
@@ -493,7 +624,14 @@ to the action's horizon deadline, and snapshots the exact stopped endpoint. A te
 with its original stop and has no successor. If a continuable endpoint cannot
 be snapshotted, the session is abandoned and the control diagnostic is
 reported. Each session keeps only its current chain of prefix snapshots, at
-most 32 past the setup snapshot. A session publishes sealed prefixes to the
+most 32 past the setup snapshot. The replay that confirms a finding and
+writes its timeline runs on a linear target (`FaultTarget::linear`), which
+keeps only the setup snapshot and the newest prefix. That replay never returns
+to an earlier prefix, and each action branches from its parent, so the replay
+is unchanged. It runs in the search's own process while the search's snapshot
+cache is still resident, and its retained prefixes each hold the pages that
+their action dirtied and a copy of the event log, so keeping the whole chain
+could exhaust the search's memory. A session publishes sealed prefixes to the
 search's shared snapshot cache (see [consonance-client](../../consonance/client/README.md)).
 For its first 64 captures it publishes every prefix. After that it publishes
 only prefixes whose depth is a multiple of a spacing `n`, a power of two up to
@@ -537,10 +675,25 @@ memory it does not count, such as the pages a snapshot import or export holds,
 grows past this plan, and rises back toward the plan when that memory is free
 (see the [client README](../../consonance/client/README.md)).
 Before each execution and after each sealed prefix, a worker reports its
-store's page, VM-state and index bytes to the cache, which evicts entries to keep the total in
-budget. When eviction cannot, the worker with the largest store drops its
+store's page, VM-state and index bytes to the cache. While any worker's store
+is larger than the guest RAM, a report over budget evicts no shared entry, and
+a reporting worker whose store is above the guest RAM drops its own prefix
+snapshots instead. Once every store is at or below the guest RAM, the cache
+evicts entries to keep the total in budget. When eviction
+cannot, the worker with the largest store drops its
 oldest prefix snapshots one at a time until the total fits, keeping setup and
-its newest prefix, and then drops back to the setup snapshot. While the total
+its newest prefix, and then drops back to the setup snapshot. While a settle
+phase runs, the chain holds the job's endpoint: it drops the prefixes after the
+endpoint, oldest first, then the prefixes before it. After a push it keeps
+setup, the endpoint and the newest prefix even when the store is still over
+budget, so the store can exceed the budget by one prefix until the phase ends;
+the restore at the end of the phase may also drop the newest prefix, but not
+the endpoint. The same holds while the store shrinks toward its guest RAM: a
+report only asks the worker to shrink, and the chain chooses which prefixes go.
+When the chain has nothing left to drop, the worker reports again, and the
+cache then counts its store as at the guest RAM, so shared entries go once no
+other store is above it. The hold keeps at most one link beyond what the chain
+keeps without it, and releasing it frees nothing until the next fit. While the total
 is over budget, every other worker also drops prefix snapshots until its store
 is no larger than at its last report that fit the budget, so the stores stop
 growing while the largest store's worker is busy. The run prints the worker count and budget, and
@@ -669,7 +822,18 @@ Assertions arrive as Antithesis SDK JSON records written to `/dev/harmony`.
 The host keys each assertion by its `id` (the message when the id is empty)
 and keeps its kind, message, and source location. An Always or
 AlwaysOrUnreachable assertion evaluated false, or an Unreachable assertion that
-was reached, is a violation and marks the execution as a bug. The set of
+was reached, is a violation and marks the execution as a bug. The host keeps
+the `details` of the record that first violates an assertion as that
+assertion's `failure_details`, so a finding names the values the guest saw;
+passing records keep nothing, and a first violation with null details keeps
+nothing even when a later violation has some. The details are stored as their
+compact JSON text, a string in every format, so a float or a deeply nested
+value reads back byte for byte and adds no nesting to `report.json`. Details
+that the JSON reader cannot parse (nesting past its depth limit) become
+`{"unreadable": "<reader error>"}` and the violation is still recorded.
+Details whose text is longer than 4096 bytes (`FAILURE_DETAILS_LIMIT_BYTES`)
+become `{"truncated_bytes": N, "prefix": "..."}` holding the first 1024 bytes
+(`FAILURE_DETAILS_PREFIX_BYTES`). The set of
 Sometimes and Reachable assertions that passed enters the archive key as a
 count plus a digest of the sorted ids, so the key has no limit on how many
 distinct assertions a workload declares. Every process's records feed the key.
@@ -707,11 +871,45 @@ The campaign turns these counts into draw feedback: each site with a read
 weighs `1024 * (reads + 10 * r) / (landings + 10)`, at least 1, where `r` is
 the campaign's reads per landing across all sites. A site with few landings
 weighs close to the campaign rate, so one read in one landing counts for less
-than several reads in a few dozen landings. The weights change at each
-draw-table update. Once any site has a weight, half of the drawn
-parks aim at a site picked by weight. An aimed park has `edges` 1 and a target
+than several reads in a few dozen landings.
+The runtime also lists the sites each node process crosses for the first time
+(see the runtime README). The host keeps at most 4,096 of them per action: when
+an action lists more, it keeps the 4,096 whose hash of site and report moment
+is smallest, so every listed site has the same chance to be kept and a site
+listed in many actions is kept in about that share of them. Each action the
+guest ran adds one to `site_actions`, and each site any of its observations
+kept adds one to that site's `site_incidence`; both are in
+`campaign-summary.json`. `site_incidence` holds at most 262,144 sites: once it
+is full, sites already in it keep counting and a site not yet in it is not
+added and gets no incidence weight, so the map stays within a few megabytes in
+memory, in checkpoints and in the summary. Each site with an incidence weighs
+`1024 * (A + 1) / (incidence + 1) * 10 / (landings + 10)`, at least 1, where `A`
+is `site_actions` and `landings` is the site's count in `park_sites` (ours).
+This is the rarity weighting that libFuzzer's default Entropic schedule and
+AFLFast's FAST schedule use to pick inputs, applied here to pick a park site: a
+site crossed in one action out of a thousand weighs about 500 times a site
+every action crosses. The second factor halves a site's weight after ten
+landings, so a site that holds parks without changing what the search finds
+gives way to others, as AFLFast lowers an input's energy the more often it is
+chosen. A site that adds both weights gets their sum. Sites that never enter
+their first hit-count bucket in any process, because they share a counter slot
+with a hotter site, are never listed and get no weight. The weights are
+recomputed as each job record closes, a skipped job's record included, and a
+job draws with the weights current when it is dispatched. Parks can therefore
+aim from the first job dispatched after the first record closes; with W jobs in
+flight, the first W jobs draw with no weights. Once any site has a weight, half
+of the drawn parks aim at a site picked by weight. An aimed park has `edges` 1 and a target
 range that is the site alone or the site plus or minus `2^k` bytes for `k` from
 6 through 12, each of the eight widths equally likely.
+`park_aims` in `campaign-summary.json` and `report.json` covers only the
+`EventPark` actions drawn with a target: `armed` counts those the guest ran,
+`landings` their landings, and `sites` those landings by site. An unaimed park
+that draws `edges` 1 is not counted there. Each job record's
+`draw_checkpoint_before.weighted_sites` is the number of sites with a weight
+when the job was drawn, so the stream shows the record from which fresh draws
+could aim. A job or skip that reuses a recorded tail, a continuation or a
+splice, keeps that tail's targets whatever the count, and replay does not
+check its count.
 `park_thresholds` counts, for each `floor(log2(edges))`, the `EventPark`
 actions the guest ran at that threshold and their landings, so the landings
 per action at each threshold show which part of the drawn range a workload's
@@ -745,11 +943,41 @@ comparison. The faults-in-force, recovery-pending and fault-free-check registers
 of the [supervisor](../../consonance/harmony-linux/supervisor/README.md) end it:
 the workload is ready once neither faults nor recovery are pending, and the
 outcome is `compared` when a check that started after that has exited
-successfully. The phase also ends when the workload is not ready 3,000 ticks
-(the 30-second recovery limit) after the restarts and heal end, when no such
-check has finished 6,000 ticks after they end, or at a new violation, a terminal
-stop, an endpoint the strategy rejects (ours; outcome `rejected`), a hang or a
-cancellation. The target then restores the snapshot and its
+successfully. The phase also ends 6,000 ticks after the restarts and heal end,
+with outcome `not ready within the settle limit` when the workload never became
+ready and `no check without a fault in force finished` when no such check
+passed, or at a new violation, a terminal stop, an endpoint the strategy rejects
+(ours; outcome `rejected`), a hang or a cancellation. A workload that stays not
+ready can violate either of the supervisor's two recovery properties,
+`workload becomes ready within 30 seconds after faults end` and its per-node
+form (ours),
+`every workload node answers a pinned check read within 30 seconds after faults end or is still applying entries`.
+Both count from the end of the last fault in force, which for a cut is the
+heal hook's successful exit rather than the end of the heal action; a heal
+that fails leaves the cut in force, and then neither property can fail. The
+ready property fails 30 seconds after the later of that end and the moment the
+workload was first seen not ready. The per-node property fails only when a
+check without a fault in force exits successfully after 30 quiet seconds, with
+no disturbance since it started, and names a node. The harness kit's check
+retries each pinned read, from the moment that read begins, for the longer of
+its timeout and the part of the 30 seconds still to run when the check
+started, so a read can retry past the 30-second mark. It then takes a progress
+fence and reads each unanswered node's applied index, and names a node whose
+index is below the fence and has not advanced when read again 10 seconds
+later; when the fence fails it names every unanswered node without those
+reads. The limit must therefore outlast 30 seconds by the heal's run time plus
+one check. In replays of nine rqlite settles that stayed not ready, the ready
+property failed 3,050 to 3,300 ticks after the heal action ended and the
+per-node property 3,150 to 4,000. The 6,000-tick limit leaves 20 seconds past
+the latest of these. A settle whose heal runs longer than that margin, or
+whose workload loses readiness late in the settle, can still reach the limit
+before either property reports. It then ends `not ready within the settle
+limit` if the workload never became ready, and `no check without a fault in
+force finished` if it was ready once. The target then restores the
+snapshot, which the chain held through the phase, so the restore runs no action again unless the session was
+replaced or the phase restored a prefix older than the endpoint. A restore that
+finds no held link rebuilds the endpoint as any other restore does, so the hold
+saves work and never decides a result. The target also restores the job's
 tick, horizon and last-action observation counters, so unless the phase found a
 violation, the job's result, its `execution_work` and every search decision are
 those of the run without the phase. The snapshots taken during the phase stay in
@@ -837,7 +1065,38 @@ instead of `kernel`. Workload knobs, supervision and interventions belong in
 
 Both modes write `report.json` ([`package`](src/package.rs)) with the pinned
 image and kernel hashes, the execution identity, the run bounds, and
-either the bugs found or the replay outcomes.
+either the bugs found or the replay outcomes. Its `format` is
+`faults-report-v4`. Decoding a `Report` refuses another format, or a missing
+one: exact replay and the timeline refuse an old report, and `search --resume`
+discards it and replays its bugs again. The run manifest names `report.json`
+by its SHA-256 instead of holding a copy, so the report is stored once.
+Each bug's `violation_details` maps a violated assertion's id to its
+`failure_details` text, and is omitted when no violated assertion has details;
+`bug-N.json` carries the same field on each assertion of its observations.
+`harmony show --finding N` prints the details on the line after each violation,
+and lists a violation the search recorded but the replay did not reproduce,
+with its details, after the replay's own violations. The search archive's
+format is `faults-archive-v3`, because its per-bug observations carry the
+details too.
+
+A search report keeps each bug's replay outcome but not its per-step timeline
+(the console and observations at every step), which is most of a bug's
+bytes. Search writes the timeline of bug N to `bug-N-timeline.json` beside
+`bug-N.json`, and the bug's `timeline` field names that file and its SHA-256.
+`BugSummary::witness` is the one reader: it refuses a name that is not a plain
+file name in the run directory, and refuses with the file's path when the file
+is missing or its digest differs. The CLI reads every finding through it
+whenever it reads a search report, so `show`, the timeline, logs, branch,
+shrink, explain, `diff` and exact replay all refuse a run with a missing or
+changed timeline file.
+
+`search --resume` carries a bug unchanged from the earlier chunk when its
+execution, actions and evidence match. It then hard-links the earlier chunk's
+timeline file into the new chunk, checks its digest, and links `bug-N.json`
+when its bytes are unchanged, copying either file when the link fails (for
+example across file systems). Every chunk is still self-contained: deleting an
+earlier chunk leaves the linked files readable. A carried bug whose earlier
+timeline is missing or changed is replayed again instead.
 
 New replay outcomes encode the engine's 32-byte state digest directly as
 lowercase hex and mark it with `state_hash_encoding: "engine_page_digest"`.
@@ -993,7 +1252,7 @@ preserve the last tuple moment and repeated observations preserve action evidenc
 Branch and replay install a checkpoint from the selected actual captured Link;
 rollback, new sessions and failures cannot reuse another lineage's cursor.
 
-Captured observation attachments use `fault-observations-v1`, included in the exact
+Captured observation attachments use `fault-observations-v3`, included in the exact
 cache namespace. Imported decoder checkpoints remain untrusted. When a pending
 checkpoint is retained, the normal required machine replay or branch reconstructs
 the full actual SDK history and compares all decoder state, including hidden maps
@@ -1116,8 +1375,8 @@ semantic events. Snapshot and schedule IDs never enter that commitment. Missing
 KVM history cannot be replaced by an empty commitment. UML carries no ordered
 normalized-event commitment and remains uncertified for whole state.
 
-The VM stream/snapshot formats are v15/v11 and UML formats v12/v7. The action policy
-is `fault-action-duration-coverage-v6-guest-choices`; older contracts are refused.
+The VM stream and snapshot formats are v15 and v11, and the UML formats v12 and v7. The action policy
+is `fault-action-duration-coverage-v7-parked-pause`; older contracts are refused.
 
 Restoring a source snapshot compares its independently captured receipt and
 reconstructs the SDK observation before using that saved observation, including
@@ -1183,13 +1442,38 @@ its replay returned an error, is replayed again, and so is every inherited bug
 when the earlier report is missing or does not parse.
 
 Search also writes
-`campaign-summary.json`, `stream.jsonl`, `progress.jsonl`,
+`campaign-summary.json`, `stream.jsonl`, `progress.jsonl`, `job-host.jsonl`,
 `first-bug-input.json`, and one `bug-N.json` per recorded bug
-([`report`](src/report.rs)). A campaign records its first 64 bugs. After that
+([`report`](src/report.rs)). `job-host.jsonl` holds host measurements, which
+differ between runs of the same search: one line per job row of `stream.jsonl`,
+joined to it on `sequence` and `reservation`, until a failed write to the file,
+which is reported on stderr and ends its lines. `wall_ns` is the job's host wall
+time on its worker, from parent restore through the result digest.
+`parent_actions` is the parent's depth in actions. `parent_replay_actions` is the archive path replayed from a retained keyframe
+snapshot to the parent (0 when the parent's own snapshot was retained).
+`parent_rebuild` counts the actions the session re-executed during the job to
+reach a prefix it did not hold, as a prefix rebuild or a replayed archive
+action, with their host time in `ns`. An action cut off before it returned
+counts too. 0 actions means the parent was restored
+from a cached snapshot. A campaign records its first 64 bugs. After that
 it records a bug only when it violates a property that no recorded bug
 violates, so a campaign records at most 64 bugs plus one for each property
 first violated after the 64th, and a long campaign whose first bugs share one
-property still keeps the input of a later bug of another. Each `bug-N.json`
+property still keeps the input of a later bug of another. A job that runs
+several actions records its bug again at each later action that still
+violates, so `campaign-summary.json` gives `distinct_reports`, the number of
+distinct executions among the `bug-N.json` files. A resumed campaign rewrites
+every earlier report with its original execution number, so the
+`distinct_reports` of the last summary of a resumed chain counts each
+execution once, and adding up the chain's summaries counts earlier ones
+again. The summary also groups the reports into `violation_classes`, with
+their number in `violation_class_count`. A class is the set of reports that
+stopped the same way and violate the same set of properties. A class is
+neither an upper nor a lower bound on the number of distinct failure
+mechanisms: one class can hold reports from two mechanisms, and one mechanism
+can fail different properties in different reports. Counting mechanisms needs
+a replay of each report with a workload-specific probe, such as the first raft
+log index at which the nodes disagree. Each `bug-N.json`
 carries the action list and the
 encoded window list used by the guest, including windows inherited from a
 branch root. At completion, `first-bug-input.json` holds the first confirmed
@@ -1220,12 +1504,13 @@ A search config's key table can also name facts, each a list of terms:
 
 ```toml
 [workload.options.key.facts]
-r5 = ["transfer_timeout", "second_transfer"]
+stuck_transfer = ["transfer_timeout", "second_transfer"]
 ```
 
 Each fact declares one `sometimes_all` after the 18 values, in name order: a
-count `r5`, the number of its terms that hold, and one flag per term,
-`r5.transfer_timeout` and `r5.second_transfer`. A term is the id of a
+count `stuck_transfer`, the number of its terms that hold, and one flag per
+term, `stuck_transfer.transfer_timeout` and `stuck_transfer.second_transfer`.
+A term is the id of a
 Sometimes record that the target's guest processes write; the kit SDK uses
 the message as the id. A term holds while the latest hit Sometimes record
 with that id has a true condition, so a guest clears a fact by writing the
@@ -1234,7 +1519,7 @@ id neither sets nor clears the term; two kit SDK assertions of different kinds
 share an id when they share a message. The binary SDK reports a Sometimes point only when it
 passes, so a fact term must be written as a JSON record. A strategy reads a
 term by its dotted name, quoted when the id is not a plain word, for example
-`'r5.harness: a check read succeeded'`. A term the guest never writes
+`'stuck_transfer.harness: a check read succeeded'`. A term the guest never writes
 declares a flag that never holds, and nothing reports it, as with a declared
 game value that never changes; the archive report's `assertions` lists the
 ids the guest wrote. A fact term's records also count in `sometimes.count`
@@ -1331,7 +1616,7 @@ before its certified endpoint ends the requested action with stop
 `Unexpected`; that action has no endpoint, so the target folds nothing, and
 the state has no key and counts no stage fall. A target without the
 strategy's keys also folds nothing and gives each action endpoint no key. The snapshot codec
-`fault-history-dag-v3` and the campaign stream and checkpoint formats carry
+`fault-history-dag-v7` and the campaign stream and checkpoint formats carry
 both. A rooted search (`search --from BRANCH`) starts the accumulator at the
 root: a branch root carries only its endpoint observation, so its accumulator
 is that observation folded into a fresh accumulator, as at genesis.
@@ -1395,9 +1680,22 @@ journal digest into the searcher, which rejects a file swapped after selection.
 
 Fresh scenario executions retain `ReplaySummary::timeline`: the observation,
 recorded action including coverage quantum, and console evidence at each action
-boundary. Recovery-check waits are labeled separately. Both guest backends return a bounded 64 KiB console tail, which can
-overlap adjacent captures. Console evidence is diagnostic and does not enter
-archive identity or scheduling. Branch previews stop at their exact action
+boundary. Recovery-check waits are labeled separately. A step's `console` holds
+only the guest output since the previous step. The session's `console_since`
+cuts it at the byte count the guest console has emitted, so steps do not
+overlap, and a character split across two steps is kept whole in the later
+step. A step keeps at most its newest 64 KiB and counts the rest in
+`console_dropped`. A step that ends inside a
+character holds those bytes in the replay's cursor rather than reading them
+again, and the last step keeps any unfinished character as a replacement
+character. `ReplaySummary::console_through` joins the steps up to a step and
+marks each `console_dropped` gap with a line naming the bytes not kept, so
+text is never joined across a gap. `harmony show --logs` prints that console
+for a selected step, and `harmony show --timeline --json` carries it in the
+selected step's `console`; without a selected step, `show --logs` prints each
+step's own output.
+Console evidence is diagnostic and does not enter archive identity or
+scheduling. Branch previews stop at their exact action
 prefix without adding settlement actions.
 
 `FaultCampaignRun::violations` names the violations a run's objective needs: a
@@ -1511,8 +1809,9 @@ extending the receipt. A relabelled endpoint proof refuses even when its other
 binding fields are unchanged. The combined worker protocol requires host hello5;
 both incompatible hello4 schemas and all older versions are refused.
 
-The shared history codec is `fault-history-dag-v3`, whose endpoint frame also
-carries the snapshot's accumulator and observed key. Every receipt frame retains
+The shared history codec is `fault-history-dag-v7`, whose endpoint frame also
+carries the snapshot's accumulator, observed key and the endpoint observation's
+kept first-crossing sites. Every receipt frame retains
 its ordinary-unqualified `assurance_identity`, includes it in the semantic node
 root, and validates it before encoding/deduplication and after decoding.
 Changing assurance is refused even if the receipt root and frame checksum are

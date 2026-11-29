@@ -1,14 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{error::Error, fs, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, error::Error, fs, path::PathBuf, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::guest::{GuestAnswer, GuestChoice};
+use crate::assertion::FailureDetails;
+use crate::guest::{ActionChoice, GuestAnswer};
 use crate::target::{FaultAction, FaultObservations, FaultOperation, FaultStop};
 
 pub const PACKAGE: &str = "faults";
+pub const REPORT_FORMAT: &str = "faults-report-v4";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReportFormat;
+
+impl Serialize for ReportFormat {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(REPORT_FORMAT)
+    }
+}
+
+impl<'de> Deserialize<'de> for ReportFormat {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<String>::deserialize(deserializer)? {
+            Some(format) if format == REPORT_FORMAT => Ok(Self),
+            Some(format) => Err(serde::de::Error::custom(format!(
+                "faults report format is {format}; this build reads {REPORT_FORMAT}"
+            ))),
+            None => Err(serde::de::Error::custom(format!(
+                "faults report names no format; this build reads {REPORT_FORMAT}"
+            ))),
+        }
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Options {
     pub seed: u64,
@@ -24,6 +49,7 @@ pub struct Options {
     pub key: crate::key::KeyRequest,
     pub answers: Vec<GuestAnswer>,
     pub hold_hooks: bool,
+    pub vocabulary: Option<crate::bundle::FaultVocabulary>,
 }
 
 impl Options {
@@ -56,12 +82,114 @@ pub struct BugSummary {
     pub actions: Vec<FaultAction>,
     pub stop: FaultStop,
     pub violations: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub violation_details: BTreeMap<String, FailureDetails>,
     pub sometimes: Vec<String>,
     pub state_hash: String,
     #[serde(default)]
     pub state_hash_encoding: StateHashEncoding,
     pub confirmed: bool,
     pub replay: Option<ReplaySummary>,
+    pub timeline: Option<TimelineFile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimelineFile {
+    pub file: String,
+    pub sha256: String,
+}
+
+impl TimelineFile {
+    #[must_use]
+    pub fn name(bug: u64) -> String {
+        format!("{}{bug}-timeline.json", crate::report::BUG_REPORT_STEM)
+    }
+
+    fn path(&self, directory: &std::path::Path) -> Result<PathBuf, Box<dyn Error>> {
+        let relative = std::path::Path::new(&self.file);
+        let mut components = relative.components();
+        if !matches!(
+            (components.next(), components.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) {
+            return Err(format!(
+                "finding timeline file name {:?} is not a plain file name",
+                self.file
+            )
+            .into());
+        }
+        Ok(directory.join(relative))
+    }
+
+    pub fn write(
+        directory: &std::path::Path,
+        bug: u64,
+        timeline: &[ReplayStep],
+    ) -> Result<Self, Box<dyn Error>> {
+        let file = Self::name(bug);
+        let bytes = serde_json::to_vec(timeline)?;
+        crate::report::replace_file(&directory.join(&file), &bytes)?;
+        Ok(Self {
+            file,
+            sha256: sha256_hex(&bytes),
+        })
+    }
+
+    pub fn read(&self, directory: &std::path::Path) -> Result<Vec<ReplayStep>, Box<dyn Error>> {
+        let path = self.path(directory)?;
+        let bytes = fs::read(&path).map_err(|error| {
+            format!(
+                "finding timeline {} cannot be read: {error}",
+                path.display()
+            )
+        })?;
+        if sha256_hex(&bytes) != self.sha256 {
+            return Err(format!(
+                "finding timeline {} differs from the digest its report records",
+                path.display()
+            )
+            .into());
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub fn link(
+        &self,
+        earlier: &std::path::Path,
+        directory: &std::path::Path,
+        bug: u64,
+    ) -> Result<Self, Box<dyn Error>> {
+        let linked = Self {
+            file: Self::name(bug),
+            sha256: self.sha256.clone(),
+        };
+        let destination = directory.join(&linked.file);
+        crate::report::link_or_copy(&self.path(earlier)?, &destination)?;
+        if let Err(error) = linked.read(directory) {
+            fs::remove_file(&destination)?;
+            return Err(error);
+        }
+        Ok(linked)
+    }
+}
+
+impl BugSummary {
+    pub fn witness(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<Option<ReplaySummary>, Box<dyn Error>> {
+        let Some(replay) = &self.replay else {
+            return Ok(None);
+        };
+        let timeline = self
+            .timeline
+            .as_ref()
+            .ok_or("this finding's replay lists no timeline file")?;
+        let mut witness = replay.clone();
+        witness.timeline = timeline.read(directory)?;
+        Ok(Some(witness))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -80,6 +208,8 @@ pub struct ReplayStep {
     pub action: Option<FaultAction>,
     pub observation: FaultObservations,
     pub console: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub console_dropped: u64,
     pub settlement: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub choices: u64,
@@ -104,7 +234,7 @@ pub struct ReplaySummary {
     pub check: Option<crate::target::CheckEvidence>,
     pub timeline: Vec<ReplayStep>,
     #[serde(skip)]
-    pub choices: Vec<GuestChoice>,
+    pub choices: Vec<ActionChoice>,
 }
 
 #[cfg(any(
@@ -183,6 +313,70 @@ impl ReplaySummary {
     }
 }
 
+impl ReplaySummary {
+    #[must_use]
+    pub fn console_through(&self, step: u64) -> String {
+        let mut console = String::new();
+        for entry in self.timeline.iter().take_while(|entry| entry.step <= step) {
+            if entry.console_dropped > 0 {
+                if !console.is_empty() && !console.ends_with('\n') {
+                    console.push('\n');
+                }
+                console.push_str(&format!(
+                    "[{} console bytes not kept]\n",
+                    entry.console_dropped
+                ));
+            }
+            console.push_str(&entry.console);
+        }
+        console
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConsoleCursor {
+    offset: u64,
+    pending: Vec<u8>,
+}
+
+impl ConsoleCursor {
+    pub fn take(&mut self, start: u64, bytes: &[u8]) -> (String, u64) {
+        let mut dropped = start.saturating_sub(self.offset);
+        let mut joined = std::mem::take(&mut self.pending);
+        if start != self.offset {
+            if dropped > 0 {
+                dropped = dropped.saturating_add(joined.len() as u64);
+            }
+            joined.clear();
+        }
+        joined.extend_from_slice(bytes);
+        let whole = joined.len() - incomplete_suffix(&joined);
+        self.pending = joined.split_off(whole);
+        self.offset = start.saturating_add(bytes.len() as u64);
+        (String::from_utf8_lossy(&joined).into_owned(), dropped)
+    }
+
+    pub fn finish(&mut self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned()
+    }
+
+    #[must_use]
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+}
+
+fn incomplete_suffix(bytes: &[u8]) -> usize {
+    (1..=bytes.len().min(3))
+        .find(|&length| {
+            matches!(
+                std::str::from_utf8(&bytes[bytes.len() - length..]),
+                Err(error) if error.valid_up_to() == 0 && error.error_len().is_none()
+            )
+        })
+        .unwrap_or(0)
+}
+
 #[must_use]
 pub fn replay_confirms_bug(
     recorded_stop: FaultStop,
@@ -244,28 +438,51 @@ fn carried_bug<'a>(
 ))]
 fn bug_summaries(
     written: &[crate::report::BugReport],
-    previous: Option<&Report>,
+    previous: Option<&PreviousReport>,
     current: &Report,
     uml: bool,
+    directory: &std::path::Path,
     mut replay: impl FnMut(&[FaultAction]) -> Result<ReplaySummary, Box<dyn Error>>,
-) -> Vec<BugSummary> {
+) -> Result<Vec<BugSummary>, Box<dyn Error>> {
     let previous = previous.filter(|previous| {
-        previous.package == current.package
-            && previous.mode == current.mode
-            && previous.identity == current.identity
-            && previous.image_sha256 == current.image_sha256
-            && previous.kernel_sha256 == current.kernel_sha256
-            && previous.ram_mib == current.ram_mib
+        let earlier = &previous.report;
+        earlier.package == current.package
+            && earlier.mode == current.mode
+            && earlier.identity == current.identity
+            && earlier.image_sha256 == current.image_sha256
+            && earlier.kernel_sha256 == current.kernel_sha256
+            && earlier.ram_mib == current.ram_mib
     });
     written
         .iter()
         .map(|bug| {
             let violations: Vec<String> = bug.observations.violations().into_iter().collect();
             let sometimes: Vec<String> = bug.observations.sometimes().into_iter().collect();
-            if let Some(carried) = carried_bug(previous, bug, &violations, &sometimes) {
-                return carried.clone();
+            let violation_details = bug.observations.assertions.violation_details();
+            if let Some(previous) = previous
+                && let Some(carried) =
+                    carried_bug(Some(&previous.report), bug, &violations, &sometimes)
+            {
+                match carried
+                    .timeline
+                    .as_ref()
+                    .ok_or_else(|| Box::<dyn Error>::from("it lists no timeline file"))
+                    .and_then(|timeline| timeline.link(&previous.directory, directory, bug.bug))
+                {
+                    Ok(timeline) => {
+                        return Ok(BugSummary {
+                            violation_details,
+                            timeline: Some(timeline),
+                            ..carried.clone()
+                        });
+                    }
+                    Err(error) => eprintln!(
+                        "bug {} is replayed again because its earlier timeline is unusable: {error}",
+                        bug.bug
+                    ),
+                }
             }
-            let witness = match replay(&bug.actions) {
+            let mut witness = match replay(&bug.actions) {
                 Ok(summary) => Some(summary),
                 Err(error) => {
                     eprintln!("bug {} did not replay: {error}", bug.bug);
@@ -281,11 +498,18 @@ fn bug_summaries(
                     bug.bug
                 );
             }
-            BugSummary {
+            let timeline = witness
+                .as_mut()
+                .map(|witness| {
+                    TimelineFile::write(directory, bug.bug, &std::mem::take(&mut witness.timeline))
+                })
+                .transpose()?;
+            Ok(BugSummary {
                 execution: bug.execution,
                 actions: bug.actions.clone(),
                 stop: bug.observations.stop,
                 violations,
+                violation_details,
                 sometimes,
                 state_hash: witness
                     .as_ref()
@@ -303,7 +527,8 @@ fn bug_summaries(
                 ),
                 confirmed,
                 replay: witness,
-            }
+                timeline,
+            })
         })
         .collect()
 }
@@ -318,6 +543,7 @@ pub fn first_confirmed_bug(bugs: &[BugSummary]) -> Option<u64> {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Report {
+    pub format: ReportFormat,
     pub package: String,
     pub mode: String,
     pub image_sha256: String,
@@ -334,6 +560,8 @@ pub struct Report {
     pub never_satisfied: Vec<String>,
     #[serde(default)]
     pub undecided_checks: crate::archive::UndecidedChecks,
+    #[serde(default)]
+    pub park_aims: crate::archive::ParkAims,
     pub replays: Vec<ReplaySummary>,
     pub execution_ticks: u64,
     pub wall_seconds: u64,
@@ -367,6 +595,7 @@ impl Report {
         workers: u32,
     ) -> Self {
         Self {
+            format: ReportFormat,
             package: PACKAGE.to_owned(),
             mode: mode.to_owned(),
             image_sha256: sha256_hex(&artifacts.initramfs),
@@ -381,6 +610,7 @@ impl Report {
             bugs: Vec::new(),
             never_satisfied: Vec::new(),
             undecided_checks: crate::archive::UndecidedChecks::default(),
+            park_aims: crate::archive::ParkAims::default(),
             replays: Vec::new(),
             execution_ticks: 0,
             wall_seconds: 0,
@@ -420,8 +650,14 @@ pub enum SearchStart {
     Actions(Vec<FaultAction>),
     Checkpoint {
         checkpoint: searcher::search::checkpoint::PinnedCheckpoint,
-        previous: Option<Box<Report>>,
+        previous: Option<Box<PreviousReport>>,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct PreviousReport {
+    pub report: Report,
+    pub directory: PathBuf,
 }
 
 pub struct Artifacts {
@@ -472,18 +708,17 @@ pub fn parse_recorded_input(text: &str) -> Result<RecordedActions, Box<dyn Error
             FaultOperation::EventKill { rarity, .. } if *rarity >= 64 => {
                 return Err("event rarity exceeds the runtime hash width".into());
             }
-            FaultOperation::EventPark { edges, .. }
-            | FaultOperation::EventParkFromArm { edges, .. }
+            FaultOperation::EventPark { edges, .. } | FaultOperation::PauseParked { edges, .. }
                 if *edges == 0 || *edges > fault_policy::EVENT_PARK_EDGE_LIMIT =>
             {
                 return Err("event park edge count is outside the runtime range".into());
             }
             FaultOperation::EventPark { hold_us: 0, .. }
-            | FaultOperation::EventParkFromArm { hold_us: 0, .. } => {
+            | FaultOperation::PauseParked { hold_us: 0, .. } => {
                 return Err("event park hold must be positive".into());
             }
             FaultOperation::EventPark { hold_us, ticks, .. }
-            | FaultOperation::EventParkFromArm { hold_us, ticks, .. }
+            | FaultOperation::PauseParked { hold_us, ticks, .. }
                 if u64::from(*hold_us)
                     > u64::from(ticks.get()) * crate::target::SUPERVISOR_TICK_MICROS =>
             {
@@ -548,13 +783,14 @@ mod live {
     use crate::{
         bundle::FaultVocabulary,
         campaign::{
-            FaultCampaignConfig, FaultCampaignRun, FaultWorkload, run_fault_campaign_with_plan,
+            FaultCampaignConfig, FaultCampaignRun, FaultWorkload, nodes::row as node_row,
+            run_fault_campaign_with_plan,
         },
         consonance::{FaultConfig, FaultTarget, GuestBackend, UmlGuest, identity},
         key::FaultKeys,
         report::{
-            BugReport, FailureReport, HangReport, write_bug_reports, write_failure_reports,
-            write_hang_reports,
+            BugReport, FailureReport, HangReport, distinct_reports, violation_classes,
+            write_bug_reports, write_failure_reports, write_hang_reports,
         },
         target::{ActionWindows, FaultAction, FaultOperation},
     };
@@ -687,10 +923,12 @@ mod live {
         let mut report = Report::new("search", artifacts, identity, options, workers);
         std::fs::create_dir_all(&options.output)?;
         segments::raise_descriptor_limit();
+        let needs = memory_needs(options.ram_mib);
         let cache: Arc<dyn CacheIndex> = Arc::new(LocalIndex::measured(
             resources.budget,
             resources.placement.workers.len(),
-            memory_needs(options.ram_mib).transient,
+            needs.transient,
+            needs.store_floor,
         ));
         let game = FaultWorkload::new(&artifacts.kernel, &artifacts.initramfs, &config, keys)?
             .with_snapshot_cache(Some(Arc::clone(&cache)))
@@ -747,16 +985,20 @@ mod live {
             &origin,
             &mut stream,
             Some(&mut progress),
-            Some(searcher::search::checkpoint::CheckpointPlan {
-                directory: options.output.join("checkpoints"),
-                every: std::num::NonZeroU64::new(100),
-                on_marks: false,
-                on_top_progress: false,
-                on_stall: false,
-                checkpoint_owner: options.checkpoint_owner.clone(),
-                max_image_bytes: 64 << 20,
-            }),
-            interrupt,
+            searcher::search::campaign::CampaignExecutionOptions {
+                checkpoints: Some(searcher::search::checkpoint::CheckpointPlan {
+                    directory: options.output.join("checkpoints"),
+                    every: std::num::NonZeroU64::new(100),
+                    on_marks: false,
+                    on_top_progress: false,
+                    on_stall: false,
+                    checkpoint_owner: options.checkpoint_owner.clone(),
+                    max_image_bytes: 64 << 20,
+                }),
+                interrupt,
+                job_host_path: Some(options.output.join("job-host.jsonl")),
+                ..Default::default()
+            },
         );
         if let Err(error) = stream.flush() {
             if cache.verify_integrity().is_ok() {
@@ -782,13 +1024,19 @@ mod live {
             .map(|root| crate::consonance::root_standing(root))
             .transpose()?
             .unwrap_or_default();
+        let previous = match start {
+            super::SearchStart::Checkpoint { previous, .. } => previous.as_deref(),
+            _ => None,
+        };
         let written = write_bug_reports(
             windows,
             &inherited,
             &options.answers,
             &archive.bugs,
             &options.output,
+            previous.map(|previous| previous.directory.as_path()),
         )?;
+        let classes = violation_classes(&written);
         let hangs = write_hang_reports(
             windows,
             &inherited,
@@ -848,9 +1096,15 @@ mod live {
             "park_sites": archive.park_sites,
             "park_reads": archive.park_reads,
             "park_thresholds": archive.park_thresholds,
+            "park_aims": archive.park_aims,
+            "site_actions": archive.site_actions,
+            "site_incidence": archive.site_incidence,
             "bugs_found": campaign_report.bugs_found,
             "executions_to_first_bug": campaign_report.executions_to_first_bug,
             "bug_reports": written.iter().map(BugReport::file_name).collect::<Vec<_>>(),
+            "distinct_reports": distinct_reports(&written),
+            "violation_class_count": classes.len(),
+            "violation_classes": classes,
             "watchdog_cutoffs": archive.watchdog_cutoffs,
             "hung_jobs": campaign_report.campaign.hung_jobs,
             "hang_reports": hangs.iter().map(HangReport::file_name).collect::<Vec<_>>(),
@@ -870,6 +1124,9 @@ mod live {
         if !archive.stage_falls.is_empty() {
             summary["stage_falls"] = json!(archive.stage_falls);
         }
+        if !archive.parked_pauses.is_empty() {
+            summary["parked_pauses"] = json!(archive.parked_pauses);
+        }
         std::fs::write(
             options.output.join("campaign-summary.json"),
             serde_json::to_vec_pretty(&summary)?,
@@ -879,19 +1136,26 @@ mod live {
             eprintln!("FAIL: assertion never satisfied: {id}");
         }
         report.undecided_checks = archive.undecided_checks;
+        report.park_aims = archive.park_aims.clone();
         report.executions = campaign_report.campaign.executions_completed;
         report.execution_ticks = campaign_report.campaign.execution_work;
-        let previous = match start {
-            super::SearchStart::Checkpoint { previous, .. } => previous.as_deref(),
-            _ => None,
-        };
         report.bugs = super::bug_summaries(
             &written,
             previous,
             &report,
             config.uml().is_some(),
-            |actions| replay_once(artifacts, &config, actions, true, &mut |_, _| Ok(())),
-        );
+            &options.output,
+            |actions| {
+                replay_once(
+                    artifacts,
+                    &config,
+                    Some(vocabulary),
+                    actions,
+                    true,
+                    &mut |_, _| Ok(()),
+                )
+            },
+        )?;
         report.first_bug_execution = first_confirmed_bug(&report.bugs);
         report.bug_found = report.first_bug_execution.is_some();
         if let Some(first) = report.bugs.iter().find(|bug| bug.confirmed) {
@@ -942,7 +1206,14 @@ mod live {
         #[allow(clippy::disallowed_methods)]
         let started = Instant::now();
         for run in 1..=repeat {
-            let mut summary = replay_once(artifacts, &config, actions, settle, &mut |_, _| Ok(()))?;
+            let mut summary = replay_once(
+                artifacts,
+                &config,
+                options.vocabulary.as_ref(),
+                actions,
+                settle,
+                &mut |_, _| Ok(()),
+            )?;
             summary.run = run;
             report.execution_ticks = report
                 .execution_ticks
@@ -964,7 +1235,14 @@ mod live {
         settle: bool,
         visit: &mut Visit<'_>,
     ) -> Result<ReplaySummary, Box<dyn Error>> {
-        let mut summary = replay_once(artifacts, &config(options)?, actions, settle, visit)?;
+        let mut summary = replay_once(
+            artifacts,
+            &config(options)?,
+            options.vocabulary.as_ref(),
+            actions,
+            settle,
+            visit,
+        )?;
         summary.run = 1;
         Ok(summary)
     }
@@ -991,12 +1269,14 @@ mod live {
             );
         }
         let config = config(options)?;
-        let memory = plan_memory(jobs.max(1), memory_needs(options.ram_mib))?;
+        let needs = memory_needs(options.ram_mib);
+        let memory = plan_memory(jobs.max(1), needs)?;
         segments::raise_descriptor_limit();
         let cache: Arc<dyn CacheIndex> = Arc::new(LocalIndex::measured(
             memory.budget,
             memory.workers,
-            memory_needs(options.ram_mib).transient,
+            needs.transient,
+            needs.store_floor,
         ));
         let keys = FaultKeys::requested(&options.key, run.vocabulary.nodes())?;
         let workload = FaultWorkload::new(&artifacts.kernel, &artifacts.initramfs, &config, keys)?
@@ -1033,39 +1313,64 @@ mod live {
     fn replay_once(
         artifacts: &Artifacts,
         config: &FaultConfig,
+        vocabulary: Option<&FaultVocabulary>,
         actions: &[FaultAction],
         settle: bool,
         visit: &mut Visit<'_>,
     ) -> Result<ReplaySummary, Box<dyn Error>> {
-        let mut target = FaultTarget::fresh(&artifacts.kernel, &artifacts.initramfs, config)?;
-        replay_on(&mut target, config.uml().is_some(), actions, settle, visit)
+        let mut target =
+            FaultTarget::fresh(&artifacts.kernel, &artifacts.initramfs, config)?.linear();
+        replay_on(
+            &mut target,
+            config.uml().is_some(),
+            vocabulary,
+            actions,
+            settle,
+            visit,
+        )
     }
 
     fn replay_on(
         target: &mut FaultTarget,
         uml: bool,
+        vocabulary: Option<&FaultVocabulary>,
         actions: &[FaultAction],
         settle: bool,
         visit: &mut Visit<'_>,
     ) -> Result<ReplaySummary, Box<dyn Error>> {
+        let mut cursor = super::ConsoleCursor::default();
+        let mut console = |target: &FaultTarget| -> Result<(String, u64), String> {
+            let since = target.console_since(cursor.offset())?;
+            Ok(cursor.take(since.start(), &since.bytes))
+        };
+        let (output, dropped) = console(&*target)?;
         let mut timeline = vec![super::ReplayStep {
             step: 0,
             action: None,
             observation: target.observation().clone(),
-            console: target.console_evidence()?,
+            console: output,
+            console_dropped: dropped,
             settlement: false,
             choices: 0,
         }];
         let mut choices = Vec::new();
         visit(0, target)?;
         for (index, action) in actions.iter().enumerate() {
+            let step = index as u64 + 1;
+            let moment = target.observation().moment;
             target.apply_replayed(*action);
+            let host = vocabulary
+                .filter(|_| target.actions().len() == index + 1)
+                .and_then(|vocabulary| node_row(vocabulary, step, moment, &action.operation));
+            choices.extend(host);
             choices.extend_from_slice(target.last_action_choices());
+            let (output, dropped) = console(&*target)?;
             timeline.push(super::ReplayStep {
-                step: index as u64 + 1,
+                step,
                 action: Some(*action),
                 observation: target.observation().clone(),
-                console: target.console_evidence()?,
+                console: output,
+                console_dropped: dropped,
                 settlement: false,
                 choices: target.last_action_choices().len() as u64,
             });
@@ -1090,11 +1395,13 @@ mod live {
             );
             target.apply_replayed(action);
             choices.extend_from_slice(target.last_action_choices());
+            let (output, dropped) = console(&*target)?;
             timeline.push(super::ReplayStep {
                 step: target.actions().len() as u64,
                 action: Some(action),
                 observation: target.observation().clone(),
-                console: target.console_evidence()?,
+                console: output,
+                console_dropped: dropped,
                 settlement: true,
                 choices: target.last_action_choices().len() as u64,
             });
@@ -1123,6 +1430,9 @@ mod live {
             actions_applied,
             target.guest_horizons_run(),
         );
+        if let Some(last) = timeline.last_mut() {
+            last.console.push_str(&cursor.finish());
+        }
         summary.timeline = timeline;
         summary.choices = choices;
         summary.settle_actions = settle_actions;
@@ -1426,6 +1736,7 @@ mod tests {
             key: crate::key::KeyRequest::default(),
             answers: Vec::new(),
             hold_hooks: false,
+            vocabulary: None,
         }
     }
 
@@ -1607,8 +1918,8 @@ mod tests {
         assert!(parse_recorded_input(&park(20_000)).is_ok());
         assert!(parse_recorded_input(&park(20_001)).is_err());
         assert!(parse_recorded_input(&park(0)).is_err());
-        let from_arm = |edges, hold_us| {
-            serde_json::to_string(&[FaultAction::from(FaultOperation::EventParkFromArm {
+        let parked = |edges, hold_us| {
+            serde_json::to_string(&[FaultAction::from(FaultOperation::PauseParked {
                 node: 0,
                 edges,
                 hold_us,
@@ -1617,10 +1928,10 @@ mod tests {
             })])
             .expect("serialize")
         };
-        assert!(parse_recorded_input(&from_arm(1, 20_000)).is_ok());
-        assert!(parse_recorded_input(&from_arm(1, 20_001)).is_err());
-        assert!(parse_recorded_input(&from_arm(1, 0)).is_err());
-        assert!(parse_recorded_input(&from_arm(0, 1)).is_err());
+        assert!(parse_recorded_input(&parked(1, 20_000)).is_ok());
+        assert!(parse_recorded_input(&parked(1, 20_001)).is_err());
+        assert!(parse_recorded_input(&parked(1, 0)).is_err());
+        assert!(parse_recorded_input(&parked(0, 1)).is_err());
         let clock = |rate_ppm| {
             serde_json::to_string(&[FaultAction::from(FaultOperation::ClockAll {
                 offset_ms: 0,
@@ -1664,11 +1975,13 @@ mod tests {
             actions: vec![FaultOperation::Hook(3, std::num::NonZeroU16::new(50).unwrap()).into()],
             stop: FaultStop::Assertion { point: 2 },
             violations: ids(&[2]),
+            violation_details: BTreeMap::new(),
             sometimes: ids(&[24]),
             state_hash: "hash".to_owned(),
             state_hash_encoding: StateHashEncoding::LegacySha256OfDigest,
             confirmed,
             replay: None,
+            timeline: None,
         }
     }
 
@@ -1787,64 +2100,399 @@ mod tests {
         Report::new("search", &artifacts, identity.to_owned(), &options(), 1)
     }
 
-    fn earlier_run(
-        replay: impl FnMut(&[FaultAction]) -> Result<ReplaySummary, Box<dyn Error>>,
-    ) -> Report {
-        let mut earlier = search_report("identity");
-        earlier.bugs = bug_summaries(&[crash_report(1, 4, 0)], None, &earlier, false, replay);
-        serde_json::from_value(serde_json::to_value(&earlier).unwrap()).unwrap()
+    fn console_steps(outputs: &[&[u8]], cap: usize) -> Vec<ReplayStep> {
+        let mut serial = Vec::new();
+        let mut cursor = ConsoleCursor::default();
+        let mut steps: Vec<ReplayStep> = outputs
+            .iter()
+            .enumerate()
+            .map(|(step, output)| {
+                serial.extend_from_slice(output);
+                let start = usize::try_from(cursor.offset())
+                    .unwrap()
+                    .min(serial.len())
+                    .max(serial.len().saturating_sub(cap));
+                let (console, console_dropped) = cursor.take(start as u64, &serial[start..]);
+                ReplayStep {
+                    step: step as u64,
+                    action: None,
+                    observation: FaultObservations::default(),
+                    console,
+                    console_dropped,
+                    settlement: false,
+                    choices: 0,
+                }
+            })
+            .collect();
+        if let Some(last) = steps.last_mut() {
+            last.console.push_str(&cursor.finish());
+        }
+        steps
     }
 
-    fn resumed_run(previous: Option<&Report>, identity: &str) -> (Vec<BugSummary>, Vec<u16>) {
+    #[test]
+    fn replay_steps_store_only_the_console_since_the_previous_step() {
+        let outputs: [&[u8]; 4] = [b"boot\nready\n", b"ready\n", b"ready\n", b"ready\nready\n"];
+        let summary = ReplaySummary {
+            timeline: console_steps(&outputs, 1 << 16),
+            ..ReplaySummary::from_observation(&FaultObservations::default(), None, 0, 0)
+        };
+        let stored: Vec<&str> = summary
+            .timeline
+            .iter()
+            .map(|step| step.console.as_str())
+            .collect();
+        assert_eq!(
+            stored,
+            ["boot\nready\n", "ready\n", "ready\n", "ready\nready\n"]
+        );
+        assert_eq!(summary.console_through(0), "boot\nready\n");
+        assert_eq!(summary.console_through(2), "boot\nready\nready\nready\n");
+        assert_eq!(
+            summary.console_through(3),
+            String::from_utf8(outputs.concat()).unwrap()
+        );
+        assert!(
+            summary
+                .timeline
+                .iter()
+                .all(|step| step.console_dropped == 0)
+        );
+    }
+
+    #[test]
+    fn a_step_larger_than_the_bound_keeps_its_newest_bytes_and_counts_the_rest() {
+        let outputs: [&[u8]; 3] = [b"boot\n", b"0123456789", b"end\n"];
+        let steps = console_steps(&outputs, 4);
+        assert_eq!(steps[0].console, "oot\n");
+        assert_eq!(steps[0].console_dropped, 1);
+        assert_eq!(steps[1].console, "6789");
+        assert_eq!(steps[1].console_dropped, 6);
+        assert_eq!(steps[2].console, "end\n");
+        assert_eq!(steps[2].console_dropped, 0);
+    }
+
+    #[test]
+    fn a_step_that_ends_inside_a_character_leaves_it_for_the_next_step() {
+        let text = "caf\u{e9} na\u{ef}ve";
+        let bytes = text.as_bytes();
+        let split = text.find('\u{e9}').unwrap() + 1;
+        let outputs: [&[u8]; 2] = [&bytes[..split], &bytes[split..]];
+        let steps = console_steps(&outputs, 1 << 16);
+        assert_eq!(steps[0].console, "caf");
+        assert_eq!(steps[1].console, "\u{e9} na\u{ef}ve");
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| step.console.as_str())
+                .collect::<String>(),
+            text
+        );
+    }
+
+    #[test]
+    fn an_invalid_byte_before_a_split_character_keeps_the_character_whole() {
+        let outputs: [&[u8]; 2] = [b"x\xff\xc3", b"\xa9!"];
+        let steps = console_steps(&outputs, 1 << 16);
+        assert_eq!(steps[0].console, "x\u{fffd}");
+        assert_eq!(steps[1].console, "\u{e9}!");
+    }
+
+    #[test]
+    fn the_last_step_keeps_an_unfinished_character() {
+        let outputs: [&[u8]; 2] = [b"ok\n", b"end\xe2\x82"];
+        let steps = console_steps(&outputs, 1 << 16);
+        assert_eq!(steps[1].console, "end\u{fffd}");
+    }
+
+    #[test]
+    fn a_held_back_byte_is_not_read_again() {
+        let mut cursor = ConsoleCursor::default();
+        let (first, _) = cursor.take(0, b"caf\xc3");
+        assert_eq!(first, "caf");
+        assert_eq!(cursor.offset(), 4);
+        let (second, dropped) = cursor.take(4, b"\xa9");
+        assert_eq!(second, "\u{e9}");
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn the_rebuilt_console_marks_where_bytes_were_not_kept() {
+        let outputs: [&[u8]; 2] = [b"result: ", b"0123456789OK\nmore!"];
+        let summary = ReplaySummary {
+            timeline: console_steps(&outputs, 8),
+            ..ReplaySummary::from_observation(&FaultObservations::default(), None, 0, 0)
+        };
+        assert_eq!(summary.timeline[0].console, "result: ");
+        assert_eq!(summary.timeline[1].console, "OK\nmore!");
+        assert_eq!(summary.timeline[1].console_dropped, 10);
+        assert_eq!(
+            summary.console_through(1),
+            "result: \n[10 console bytes not kept]\nOK\nmore!"
+        );
+        assert!(!summary.console_through(1).contains("result: OK"));
+    }
+
+    #[test]
+    fn a_report_of_another_format_is_refused() {
+        let mut value = serde_json::to_value(search_report("identity")).unwrap();
+        value["format"] = serde_json::json!("faults-report-v1");
+        let error = serde_json::from_value::<Report>(value.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "faults report format is faults-report-v1; this build reads faults-report-v4"
+            ),
+            "{error}"
+        );
+        value.as_object_mut().unwrap().remove("format");
+        let error = serde_json::from_value::<Report>(value)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("faults report names no format"), "{error}");
+    }
+
+    #[test]
+    fn the_written_report_carries_the_park_aims() {
+        let mut report = search_report("identity");
+        report.park_aims = crate::archive::ParkAims {
+            armed: 3,
+            landings: 2,
+            sites: std::collections::BTreeMap::from([(0x40, 2)]),
+        };
+        let directory = tempfile::tempdir().expect("temp dir");
+        report.write(directory.path()).expect("write the report");
+        let written: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("report.json")).expect("read the report"),
+        )
+        .expect("report is JSON");
+        assert_eq!(
+            written["park_aims"],
+            serde_json::json!({"armed": 3, "landings": 2, "sites": {"64": 2}})
+        );
+    }
+
+    #[test]
+    fn a_report_entry_names_the_details_of_each_violated_assertion() {
+        let (id, outcome) = crate::assertion::decode_json_event(
+            br#"{"antithesis_assert":{"assert_type":"always","id":"highest","message":"highest","hit":true,"condition":false,"details":{"node":"n1","highest":482,"answer":333}}}"#,
+        )
+        .and_then(|event| event.assertion)
+        .unwrap();
+        let mut violated = crash_report(1, 4, 0);
+        violated.observations.stop = FaultStop::Assertion { point: 2 };
+        violated.observations.assertions.record(id, outcome);
+        let directory = tempfile::tempdir().unwrap();
+        let mut report = search_report("identity");
+        report.bugs = bug_summaries(
+            &[violated, crash_report(2, 9, 1)],
+            None,
+            &report,
+            false,
+            directory.path(),
+            |_| Ok(with_console(replay_summary(true, FaultStop::Crash, &[]))),
+        )
+        .unwrap();
+        report.write(directory.path()).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(directory.path().join("report.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            written["bugs"][0]["violation_details"],
+            serde_json::json!({"highest": r#"{"answer":333,"highest":482,"node":"n1"}"#})
+        );
+        assert!(
+            written["bugs"][1]
+                .as_object()
+                .unwrap()
+                .get("violation_details")
+                .is_none()
+        );
+        assert_eq!(
+            serde_json::from_value::<Report>(written).unwrap().bugs,
+            report.bugs
+        );
+    }
+
+    fn with_console(mut witness: ReplaySummary) -> ReplaySummary {
+        witness.timeline = vec![ReplayStep {
+            step: 0,
+            action: None,
+            observation: FaultObservations::default(),
+            console: "boot\n".to_owned(),
+            console_dropped: 0,
+            settlement: false,
+            choices: 0,
+        }];
+        witness
+    }
+
+    fn earlier_run(
+        mut replay: impl FnMut(&[FaultAction]) -> Result<ReplaySummary, Box<dyn Error>>,
+    ) -> (tempfile::TempDir, PreviousReport) {
+        let directory = tempfile::tempdir().unwrap();
+        let mut earlier = search_report("identity");
+        earlier.bugs = bug_summaries(
+            &[crash_report(1, 4, 0)],
+            None,
+            &earlier,
+            false,
+            directory.path(),
+            |actions| replay(actions).map(with_console),
+        )
+        .unwrap();
+        let previous = PreviousReport {
+            report: serde_json::from_value(serde_json::to_value(&earlier).unwrap()).unwrap(),
+            directory: directory.path().to_path_buf(),
+        };
+        (directory, previous)
+    }
+
+    fn resumed_into(
+        directory: &std::path::Path,
+        previous: Option<&PreviousReport>,
+        identity: &str,
+    ) -> (Vec<BugSummary>, Vec<u16>) {
         let mut replayed = Vec::new();
         let bugs = bug_summaries(
             &[crash_report(1, 4, 0), crash_report(2, 9, 1)],
             previous,
             &search_report(identity),
             false,
+            directory,
             |actions| {
                 let FaultOperation::Kill(node, _) = actions[0].operation else {
                     panic!("unexpected action");
                 };
                 replayed.push(node);
-                Ok(replay_summary(true, FaultStop::Crash, &[]))
+                Ok(with_console(replay_summary(true, FaultStop::Crash, &[])))
             },
-        );
+        )
+        .unwrap();
         (bugs, replayed)
+    }
+
+    fn resumed_run(
+        previous: Option<&PreviousReport>,
+        identity: &str,
+    ) -> (Vec<BugSummary>, Vec<u16>) {
+        resumed_into(tempfile::tempdir().unwrap().path(), previous, identity)
     }
 
     #[test]
     fn a_resumed_search_carries_an_inherited_replay_and_replays_only_its_new_finding() {
-        let earlier = earlier_run(|_| {
+        let (_earlier, earlier) = earlier_run(|_| {
             let mut witness = replay_summary(true, FaultStop::Crash, &[]);
             witness.state_hash = "earlier".to_owned();
             Ok(witness)
         });
-        assert!(earlier.bugs[0].confirmed);
+        assert!(earlier.report.bugs[0].confirmed);
         let (bugs, replayed) = resumed_run(Some(&earlier), "identity");
         assert_eq!(replayed, vec![1], "only the new finding is replayed");
-        assert_eq!(bugs[0], earlier.bugs[0]);
+        assert_eq!(bugs[0], earlier.report.bugs[0]);
         assert_eq!(bugs[0].state_hash, "earlier");
         assert!(bugs[1].confirmed);
         assert_eq!(bugs[1].state_hash, "hash");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_carried_timeline_is_the_earlier_file_and_outlives_the_earlier_chunk() {
+        use std::os::unix::fs::MetadataExt;
+        let (earlier_directory, earlier) =
+            earlier_run(|_| Ok(replay_summary(true, FaultStop::Crash, &[])));
+        let directory = tempfile::tempdir().unwrap();
+        let (bugs, replayed) = resumed_into(directory.path(), Some(&earlier), "identity");
+        assert_eq!(replayed, vec![1]);
+        let inode = |path: std::path::PathBuf| {
+            let metadata = fs::metadata(path).unwrap();
+            (metadata.dev(), metadata.ino())
+        };
+        assert_eq!(
+            inode(earlier_directory.path().join("bug-1-timeline.json")),
+            inode(directory.path().join("bug-1-timeline.json"))
+        );
+        drop(earlier_directory);
+        let witness = bugs[0].witness(directory.path()).unwrap().unwrap();
+        assert_eq!(witness.console_through(0), "boot\n");
+        assert!(bugs[0].replay.as_ref().unwrap().timeline.is_empty());
+        assert!(!serde_json::to_string(&bugs).unwrap().contains("boot"));
+    }
+
+    #[test]
+    fn a_carried_finding_whose_earlier_timeline_is_unusable_is_replayed_again() {
+        let (earlier_directory, earlier) =
+            earlier_run(|_| Ok(replay_summary(true, FaultStop::Crash, &[])));
+        let path = earlier_directory.path().join("bug-1-timeline.json");
+        fs::write(&path, b"[]").unwrap();
+        assert_eq!(resumed_run(Some(&earlier), "identity").1, vec![0, 1]);
+        fs::remove_file(&path).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (bugs, replayed) = resumed_into(directory.path(), Some(&earlier), "identity");
+        assert_eq!(replayed, vec![0, 1]);
+        assert_eq!(
+            bugs[0]
+                .witness(directory.path())
+                .unwrap()
+                .unwrap()
+                .console_through(0),
+            "boot\n"
+        );
+    }
+
+    #[test]
+    fn a_finding_timeline_is_refused_when_missing_changed_or_outside_the_run() {
+        let (directory, earlier) = earlier_run(|_| Ok(replay_summary(true, FaultStop::Crash, &[])));
+        let bug = &earlier.report.bugs[0];
+        let path = directory.path().join("bug-1-timeline.json");
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, b"[]").unwrap();
+        let changed = bug.witness(directory.path()).unwrap_err().to_string();
+        assert!(
+            changed.contains("bug-1-timeline.json") && changed.contains("differs"),
+            "{changed}"
+        );
+        fs::remove_file(&path).unwrap();
+        let missing = bug.witness(directory.path()).unwrap_err().to_string();
+        assert!(
+            missing.contains("bug-1-timeline.json") && missing.contains("cannot be read"),
+            "{missing}"
+        );
+        fs::write(&path, original).unwrap();
+        assert!(bug.witness(directory.path()).unwrap().is_some());
+        let mut escaped = bug.clone();
+        escaped.timeline.as_mut().unwrap().file = "../bug-1-timeline.json".to_owned();
+        assert!(
+            escaped
+                .witness(directory.path())
+                .unwrap_err()
+                .to_string()
+                .contains("plain file name")
+        );
+        let mut unlisted = bug.clone();
+        unlisted.timeline = None;
+        assert!(unlisted.witness(directory.path()).is_err());
+    }
+
     #[test]
     fn an_inherited_finding_that_replayed_without_confirming_stays_unconfirmed() {
-        let earlier = earlier_run(|_| Ok(replay_summary(false, FaultStop::Deadline, &[])));
-        assert!(!earlier.bugs[0].confirmed);
-        assert!(earlier.bugs[0].replay.is_some());
+        let (_earlier, earlier) =
+            earlier_run(|_| Ok(replay_summary(false, FaultStop::Deadline, &[])));
+        assert!(!earlier.report.bugs[0].confirmed);
+        assert!(earlier.report.bugs[0].replay.is_some());
         let (bugs, replayed) = resumed_run(Some(&earlier), "identity");
         assert_eq!(replayed, vec![1]);
-        assert_eq!(bugs[0], earlier.bugs[0]);
+        assert_eq!(bugs[0], earlier.report.bugs[0]);
         assert!(!bugs[0].confirmed);
     }
 
     #[test]
     fn an_inherited_finding_whose_replay_failed_is_replayed_again() {
-        let earlier = earlier_run(|_| Err("worker killed".into()));
-        assert!(!earlier.bugs[0].confirmed);
-        assert!(earlier.bugs[0].replay.is_none());
+        let (_earlier, earlier) = earlier_run(|_| Err("worker killed".into()));
+        assert!(!earlier.report.bugs[0].confirmed);
+        assert!(earlier.report.bugs[0].replay.is_none());
+        assert!(earlier.report.bugs[0].timeline.is_none());
         let (bugs, replayed) = resumed_run(Some(&earlier), "identity");
         assert_eq!(replayed, vec![0, 1]);
         assert!(bugs[0].confirmed);
@@ -1852,18 +2500,18 @@ mod tests {
 
     #[test]
     fn an_inherited_replay_is_used_only_for_the_same_finding_and_runtime() {
-        let earlier = earlier_run(|_| Ok(replay_summary(true, FaultStop::Crash, &[])));
+        let (_earlier, earlier) = earlier_run(|_| Ok(replay_summary(true, FaultStop::Crash, &[])));
         assert_eq!(resumed_run(None, "identity").1, vec![0, 1]);
         assert_eq!(resumed_run(Some(&earlier), "other").1, vec![0, 1]);
         let mut moved = earlier.clone();
-        moved.bugs[0].execution = 5;
+        moved.report.bugs[0].execution = 5;
         assert_eq!(resumed_run(Some(&moved), "identity").1, vec![0, 1]);
         let mut edited = earlier.clone();
-        edited.bugs[0].actions[0] =
+        edited.report.bugs[0].actions[0] =
             FaultOperation::Kill(2, std::num::NonZeroU16::new(50).unwrap()).into();
         assert_eq!(resumed_run(Some(&edited), "identity").1, vec![0, 1]);
         let mut inconsistent = earlier;
-        inconsistent.bugs[0].confirmed = false;
+        inconsistent.report.bugs[0].confirmed = false;
         assert_eq!(resumed_run(Some(&inconsistent), "identity").1, vec![0, 1]);
     }
 

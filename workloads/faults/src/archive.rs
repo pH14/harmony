@@ -12,7 +12,7 @@ use fault_policy::ParkTarget;
 use searcher::search::{
     archive::{ArchiveEntryReport, ProgressPoint, SelectorAccounting, entries_by_suffix},
     assertion::{AssertionKey, StageFalls},
-    campaign::{ArchiveFormat, ArchiveFormatName},
+    campaign::{ArchiveFormat, ArchiveFormatName, ArchiveReportFormat},
     draw_tables::DrawView,
     rand::RomuDuoJrRand,
 };
@@ -26,7 +26,7 @@ pub use searcher::search::archive::MAX_ARCHIVE_ENTRIES;
 pub const REPLACEMENT_IDENTIFIER: &str = "fewest_planned_ticks";
 
 pub const ACTION_HOST_TICKS: u64 = 256;
-pub const DURATION_IDENTIFIER: &str = "adaptive_action_ticks_v3";
+pub const DURATION_IDENTIFIER: &str = "adaptive_action_ticks_v4";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FaultMilestones {
@@ -214,7 +214,14 @@ pub fn sample_profiled_action(
     let action = match alternative {
         0 => FaultOperation::Wait(ticks),
         1 => FaultOperation::Kill(node, ticks),
-        2 => FaultOperation::Pause(node, ticks),
+        2 => FaultOperation::Pause(
+            if vocabulary.role_pauses() {
+                process_proto::ROLE_NODE
+            } else {
+                node
+            },
+            ticks,
+        ),
         3 => FaultOperation::Restart(node, ticks),
         HOOK_ALTERNATIVE => FaultOperation::Hook(
             vocabulary.hooks()[pick(rand, vocabulary.hooks().len())?],
@@ -366,12 +373,12 @@ fn park_hold_us(rand: &mut RomuDuoJrRand, ticks: NonZeroU16) -> Result<u32, Box<
 
 const RESUME_PARK_EXPONENTS: usize = 11;
 
-pub fn resume_park(
+pub fn parked_pause(
     rand: &mut RomuDuoJrRand,
     node: u16,
     sites: &[u64],
     ticks: NonZeroU16,
-) -> Result<FaultAction, Box<dyn Error>> {
+) -> Result<FaultOperation, Box<dyn Error>> {
     let (edges, target) = if sites.is_empty() {
         let exponent = rand.below(
             NonZeroUsize::new(RESUME_PARK_EXPONENTS).ok_or("empty resume park exponent range")?,
@@ -387,21 +394,13 @@ pub fn resume_park(
             ),
         )
     };
-    let operation = FaultOperation::EventParkFromArm {
+    Ok(FaultOperation::PauseParked {
         node,
         edges,
         hold_us: park_hold_us(rand, ticks)?,
         ticks,
         target,
-    };
-    let quantum = searcher::search::duration::DurationPolicy::draw_without_history(
-        rand,
-        std::num::NonZeroU64::new(u64::from(u16::MAX)).unwrap(),
-    );
-    Ok(
-        FaultAction::new(operation, NonZeroU16::new(u16::try_from(quantum)?).unwrap())
-            .with_choice(rand.next_u64()),
-    )
+    })
 }
 
 pub type FaultProgressPoint = ProgressPoint<FaultMilestones, FaultProgressWatermark>;
@@ -441,13 +440,17 @@ pub fn bug_outcome(bugs: &[FaultBugRecord]) -> (u64, Option<u64>) {
     )
 }
 
-pub const ARCHIVE_FORMAT: &str = "faults-archive-v1";
+pub const ARCHIVE_FORMAT: &str = "faults-archive-v3";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FaultArchive;
 
 impl ArchiveFormatName for FaultArchive {
     const FORMAT: &'static str = ARCHIVE_FORMAT;
+}
+
+impl ArchiveReportFormat for FaultArchiveReport {
+    const FORMAT: Option<&'static str> = Some(ARCHIVE_FORMAT);
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -483,15 +486,30 @@ pub struct FaultArchiveReport {
     #[serde(default)]
     pub park_thresholds: BTreeMap<u32, ParkThresholds>,
     #[serde(default)]
+    pub park_aims: ParkAims,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub site_incidence: BTreeMap<u64, u64>,
+    #[serde(default)]
+    pub site_actions: u64,
+    #[serde(default)]
     pub undecided_checks: UndecidedChecks,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stage_falls: Vec<StageFalls>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parked_pauses: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ParkThresholds {
     pub armed: u64,
     pub fired: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ParkAims {
+    pub armed: u64,
+    pub landings: u64,
+    pub sites: BTreeMap<u64, u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -529,6 +547,7 @@ mod tests {
                     passed: true,
                     failed: false,
                     holds: Some(true),
+                    failure_details: None,
                 },
             );
         }
@@ -611,7 +630,7 @@ mod tests {
             FaultOperation::Clock { .. } => 13,
             FaultOperation::ClockAll { .. } => 14,
             FaultOperation::EndFaults(_) => 15,
-            FaultOperation::EventParkFromArm { .. } => 16,
+            FaultOperation::PauseParked { .. } => 16,
         };
         for _ in 0..2_000 {
             let action =
@@ -659,12 +678,41 @@ mod tests {
                     panic!("a vocabulary without clock faults drew one")
                 }
                 FaultOperation::EndFaults(_) => panic!("a vocabulary drew the end of faults"),
-                FaultOperation::EventParkFromArm { .. } => {
-                    panic!("a vocabulary drew a park that counts from its arming")
+                FaultOperation::PauseParked { .. } => {
+                    panic!("a vocabulary drew a parked pause")
                 }
             }
         }
         assert_eq!(kinds.len(), 5, "every available action kind is reachable");
+    }
+
+    #[test]
+    fn a_role_vocabulary_aims_every_pause_at_the_role_and_draws_the_rest_alike() {
+        let indexed = FaultVocabulary::new(3, vec![1]).unwrap();
+        let role = indexed.clone().with_role_pauses(true);
+        let mut by_index = RomuDuoJrRand::with_seed(23);
+        let mut by_role = RomuDuoJrRand::with_seed(23);
+        let mut pauses = 0;
+        for _ in 0..500 {
+            let plain = sample_action(&mut by_index, &indexed, 0, TICKS, None).unwrap();
+            let aimed = sample_action(&mut by_role, &role, 0, TICKS, None).unwrap();
+            match (plain.operation, aimed.operation) {
+                (
+                    FaultOperation::Pause(node, ticks),
+                    FaultOperation::Pause(target, aimed_ticks),
+                ) => {
+                    assert!(node < 3);
+                    assert_eq!(target, process_proto::ROLE_NODE);
+                    assert_eq!(ticks, aimed_ticks);
+                    pauses += 1;
+                }
+                (plain_operation, aimed_operation) => {
+                    assert_eq!(plain_operation, aimed_operation);
+                }
+            }
+            assert_eq!(plain.choice, aimed.choice);
+        }
+        assert!(pauses > 0);
     }
 
     #[test]
@@ -925,12 +973,12 @@ mod tests {
             .with_instrumented_events(true)
             .with_clock_faults(true);
         let kind = |operation: &FaultOperation| match operation {
-            FaultOperation::Wait(_)
-            | FaultOperation::EndFaults(_)
-            | FaultOperation::EventParkFromArm { .. } => None,
+            FaultOperation::Wait(_) | FaultOperation::EndFaults(_) => None,
             FaultOperation::Kill(..) => Some(FaultKind::Kill),
             FaultOperation::KillAll(_) => Some(FaultKind::KillAll),
-            FaultOperation::Pause(..) => Some(FaultKind::Pause),
+            FaultOperation::Pause(..) | FaultOperation::PauseParked { .. } => {
+                Some(FaultKind::Pause)
+            }
             FaultOperation::Restart(..) => Some(FaultKind::Restart),
             FaultOperation::Hook(..) => Some(FaultKind::Hook),
             FaultOperation::PowerLoss(..) => Some(FaultKind::PowerLoss),
@@ -1265,15 +1313,26 @@ mod tests {
                 .expect("the archive is refused")
                 .to_string()
         };
-        let missing = refused("{}");
-        assert!(
-            missing.contains("archive names no format; this build reads faults-archive-v1"),
-            "{missing}"
-        );
+        for text in [
+            "{}",
+            "{\"entries\":[{\"key\":{\"hand_written\":1}}],\"format\":null}",
+            "{\"entries\":[{\"key\":{\"hand_written\":1}}]}",
+        ] {
+            let missing = refused(text);
+            assert_eq!(
+                missing, "archive names no format; this build reads faults-archive-v3",
+                "{text}"
+            );
+            let streamed = ArchiveSource::<FaultArchiveReport>::from_reader(text.as_bytes())
+                .err()
+                .expect("the archive is refused")
+                .to_string();
+            assert_eq!(streamed, missing);
+        }
         let other = refused("{\"format\":\"faults-archive-v0\"}");
         assert!(
             other.contains(
-                "archive format is faults-archive-v0; this build reads faults-archive-v1"
+                "archive format is faults-archive-v0; this build reads faults-archive-v3"
             ),
             "{other}"
         );
