@@ -615,21 +615,27 @@ corruption window, the supervisor does not report the node exiting on its own
 for the rest of the execution, because a node may stop on purpose when its disk
 fails. A fail-once window excuses an exit from its opening until the first
 poll tick after its close, since the supervisor processes the deaths it reaps
-before it ends an excuse. If the table in place at the close failed a request,
-the error can wait in the page cache and reach the node at a later `fsync`, so
-the node's next exit is excused whenever it comes; the excuse ends at the
-first poll tick at which no readiness probe is pending after the node next
-restarts, for any cause. An exit inside the window does not use up that
-excuse: if the node restarted after the table loaded, the restarted node is
-excused until it is ready. A process restarted after the failure that opens
-the file before any process has seen the kept error can get `EIO` from its
-first `fsync` after it is ready, and that exit is reported. A power loss, corruption or remount unmounts the
-filesystem and drops the page cache with any kept error, so it ends the
-excuse, and a table it replaces leaves none. A window that failed no request
-excuses no later exit. A node that exits
-during an error, stall or fail-once window stays down until the window closes,
-then restarts after a fault. For a node without a disk, error, stall and
-fail-once windows do nothing and a corruption window only restarts the node.
+before it ends an excuse. If a table of the window failed a request and no
+power loss, corruption or remount replaced it, the error can wait in the page
+cache and reach the node at a later `fsync`. The supervisor decides the excuse
+in the step where that table leaves the mounted disk, and the poll loop hands
+it each report from such a replacement in order; a report with no matching
+step, or a step left without its report, stops the run with an error. If the node
+restarts in or after that step, the restarted node is excused until the first
+poll tick at which no readiness probe is pending. Otherwise the node's next
+exit is excused whenever it comes, and that excuse ends the same way after
+the node next restarts, for any cause. A restart inside the window after the
+failed request is treated like one before it, so the new process's next exit
+is excused until it restarts and is ready. A process restarted after the
+failure that opens the file before any process has seen the kept error can get
+`EIO` from its first `fsync` after it is ready, and that exit is reported. A
+power loss, corruption or remount unmounts the filesystem and drops the page
+cache with any kept error, so it ends the excuse, and a table it replaces
+leaves none. A window that failed no request excuses no later exit. A node
+that exits during an error, stall or fail-once window stays down until the
+window closes, then restarts after a fault. For a node without a disk, error,
+stall and fail-once windows do nothing and a corruption window only restarts
+the node.
 
 A power loss, corruption or read-only remount runs inside the supervisor's
 poll loop and takes from about 200 ms to a few seconds of guest time, growing

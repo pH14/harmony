@@ -157,11 +157,6 @@ impl FailOnceReport {
     }
 
     #[must_use]
-    pub fn leaves_an_error(&self) -> bool {
-        self.failed() && !self.unmounted
-    }
-
-    #[must_use]
     pub fn describe(&self) -> String {
         format!(
             "node {} fail-once disk {}",
@@ -1456,13 +1451,6 @@ mod tests {
             unmounted: false,
         };
         assert!(fired.failed());
-        assert!(fired.leaves_an_error());
-        let cut = FailOnceReport {
-            unmounted: true,
-            ..fired.clone()
-        };
-        assert!(cut.failed());
-        assert!(!cut.leaves_an_error());
         assert!(
             fired
                 .describe()
@@ -1475,7 +1463,6 @@ mod tests {
             unmounted: false,
         };
         assert!(!quiet.failed());
-        assert!(!quiet.leaves_an_error());
         assert!(
             quiet
                 .describe()
