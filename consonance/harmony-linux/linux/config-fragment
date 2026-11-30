@@ -201,3 +201,6 @@ CONFIG_DM_LOG_WRITES=y
 # dm-delay holds a node disk's requests for a DiskStall window. Its delays of
 # 50 ms or more run on guest jiffies timers.
 CONFIG_DM_DELAY=y
+# harmony-once fails one plain write or one flush request on a node disk for a
+# DiskFailOnce window.
+CONFIG_DM_HARMONY_ONCE=y

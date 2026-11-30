@@ -64,9 +64,9 @@ pub(crate) mod nodes;
 pub(crate) mod settle;
 
 pub const CAMPAIGN_STREAM_FORMAT: &str = "faultlab-consonance-campaign-stream-v16";
-pub const SNAPSHOT_CHECKPOINT_FORMAT: &str = "faultlab-consonance-snapshot-root-v12";
+pub const SNAPSHOT_CHECKPOINT_FORMAT: &str = "faultlab-consonance-snapshot-root-v13";
 pub const UML_CAMPAIGN_STREAM_FORMAT: &str = "faultlab-uml-campaign-stream-v13";
-pub const UML_SNAPSHOT_CHECKPOINT_FORMAT: &str = "faultlab-uml-snapshot-root-v8";
+pub const UML_SNAPSHOT_CHECKPOINT_FORMAT: &str = "faultlab-uml-snapshot-root-v9";
 pub const TERMINAL_POLICY_IDENTIFIER: &str = "assertion_or_crash";
 const ADAPTIVE_DURATION_MAX_TICKS: u64 = 1_024;
 
@@ -80,7 +80,7 @@ const HOST_FAILURE_POLICY_FIELD: &str = "host_failure_policy";
 const HOST_FAILURE_POLICY: &str = "host_incomplete_v3";
 const IMAGE_FIELD: &str = "image";
 const ACTION_FORMAT_FIELD: &str = "action_format";
-const ACTION_FORMAT: &str = "fault-action-duration-coverage-v7-parked-pause";
+const ACTION_FORMAT: &str = "fault-action-duration-coverage-v8-disk-fail-once";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FaultCampaignRun {
@@ -2241,7 +2241,7 @@ mod tests {
     #[test]
     fn a_snapshot_checkpoint_from_the_previous_snapshot_layout_is_refused_by_its_format() {
         let encoded = FaultSnapshotCheckpoint {
-            format: "faultlab-consonance-snapshot-root-v11".into(),
+            format: "faultlab-consonance-snapshot-root-v12".into(),
             entries: vec![searcher::search::campaign::SnapshotCheckpointEntry {
                 id: 1,
                 snapshot: FaultSnapshot::default(),
@@ -2254,7 +2254,7 @@ mod tests {
             .to_string();
         assert!(
             error.contains(
-                "snapshot checkpoint format is faultlab-consonance-snapshot-root-v11; this build reads faultlab-consonance-snapshot-root-v12"
+                "snapshot checkpoint format is faultlab-consonance-snapshot-root-v12; this build reads faultlab-consonance-snapshot-root-v13"
             ),
             "{error}"
         );
@@ -3396,6 +3396,7 @@ mod tests {
             "500000000",
             "fault-action-duration-coverage-v4",
             "fault-action-duration-coverage-v6-guest-choices",
+            "fault-action-duration-coverage-v7-parked-pause",
         ] {
             older.insert(ACTION_FORMAT_FIELD.to_owned(), legacy.to_owned());
             assert!(game.resolve_recorded(&older).is_err());

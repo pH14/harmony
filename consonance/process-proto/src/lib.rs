@@ -54,6 +54,7 @@ const DISK_ERROR: u8 = 23;
 const DISK_STALL: u8 = 24;
 const DISK_CORRUPT: u8 = 25;
 const CLOCK: u8 = 26;
+const DISK_FAIL_ONCE: u8 = 27;
 const PARK_TARGETED: u8 = 1;
 const PARK_AT_RESUME: u8 = 2;
 pub const CLOCK_RATE_STOPPED_PPM: i32 = -1_000_000;
@@ -83,11 +84,90 @@ pub enum ProcessAction {
     DiskCorrupt {
         choice: u64,
     },
+    DiskFailOnce {
+        choice: u64,
+    },
     Clock {
         offset_nanos: i64,
         rate_ppm: i32,
         spread: u64,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum DiskRequestClass {
+    Write,
+    Flush,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct DiskFailure {
+    pub class: DiskRequestClass,
+    pub skip: u64,
+}
+
+impl DiskFailure {
+    pub const FLUSH_BIT: u64 = 1 << 63;
+    pub const EXPONENT_SHIFT: u32 = 60;
+    pub const EXPONENT_MASK: u64 = 0b111;
+    pub const MAX_SKIP: u64 = 254;
+
+    #[must_use]
+    pub fn from_choice(choice: u64) -> Self {
+        let class = if choice & Self::FLUSH_BIT == 0 {
+            DiskRequestClass::Write
+        } else {
+            DiskRequestClass::Flush
+        };
+        let exponent = (choice >> Self::EXPONENT_SHIFT) & Self::EXPONENT_MASK;
+        let span = (1u64 << exponent) - 1;
+        Self {
+            class,
+            skip: span + (choice & span),
+        }
+    }
+
+    #[must_use]
+    pub fn request(self) -> String {
+        format!("{} {}", ordinal(self.skip + 1), self.class.noun())
+    }
+}
+
+impl DiskRequestClass {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Write => "write",
+            Self::Flush => "flush",
+        }
+    }
+
+    #[must_use]
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Write => "plain write",
+            Self::Flush => "flush",
+        }
+    }
+
+    #[must_use]
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Write => "plain writes",
+            Self::Flush => "flushes",
+        }
+    }
+}
+
+fn ordinal(value: u64) -> String {
+    let suffix = match (value % 10, value % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{value}{suffix}")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -297,6 +377,10 @@ fn write_action(out: &mut Vec<u8>, action: ProcessAction) {
             out.push(DISK_CORRUPT);
             put_u64(out, choice);
         }
+        ProcessAction::DiskFailOnce { choice } => {
+            out.push(DISK_FAIL_ONCE);
+            put_u64(out, choice);
+        }
         ProcessAction::Clock {
             offset_nanos,
             rate_ppm,
@@ -360,6 +444,9 @@ fn read_action(reader: &mut Reader<'_>) -> Result<ProcessAction, WireError> {
             Ok(ProcessAction::DiskStall { hold_nanos })
         }
         DISK_CORRUPT => Ok(ProcessAction::DiskCorrupt {
+            choice: reader.u64()?,
+        }),
+        DISK_FAIL_ONCE => Ok(ProcessAction::DiskFailOnce {
             choice: reader.u64()?,
         }),
         CLOCK => {
@@ -484,7 +571,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
-    fn actions() -> [ProcessAction; 12] {
+    fn actions() -> [ProcessAction; 13] {
         [
             ProcessAction::Pause(1234),
             ProcessAction::Kill,
@@ -509,6 +596,7 @@ mod tests {
                 hold_nanos: 2_000_000,
             },
             ProcessAction::DiskCorrupt { choice: 0x0304 },
+            ProcessAction::DiskFailOnce { choice: 0x0506 },
             ProcessAction::Clock {
                 offset_nanos: -2,
                 rate_ppm: 500,
@@ -576,6 +664,7 @@ mod tests {
             vec![23],
             vec![24, 0x80, 0x84, 0x1e, 0, 0, 0, 0, 0],
             vec![25, 0x04, 0x03, 0, 0, 0, 0, 0, 0],
+            vec![27, 0x06, 0x05, 0, 0, 0, 0, 0, 0],
             vec![
                 26, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf4, 0x01, 0, 0, 0x02, 0x01,
                 0, 0, 0, 0, 0, 0,
@@ -658,6 +747,49 @@ mod tests {
             None
         );
         assert_eq!(ProcessAction::decode(&[23, 0]), None);
+    }
+
+    #[test]
+    fn a_disk_failure_choice_picks_the_class_from_the_top_bit_and_a_log_uniform_skip() {
+        let write = DiskFailure::from_choice(0);
+        assert_eq!(write.class, DiskRequestClass::Write);
+        assert_eq!(write.skip, 0);
+        let flush = DiskFailure::from_choice(DiskFailure::FLUSH_BIT);
+        assert_eq!(flush.class, DiskRequestClass::Flush);
+        assert_eq!(flush.skip, 0);
+        assert_eq!(
+            DiskFailure::from_choice(u64::MAX).skip,
+            DiskFailure::MAX_SKIP
+        );
+        assert_eq!(
+            DiskFailure::from_choice(u64::MAX).class,
+            DiskRequestClass::Flush
+        );
+        let mut counts = [0u32; 8];
+        for exponent in 0..8u64 {
+            for low in [0u64, 1, 0x7f, 0xff, 0x0123_4567] {
+                let choice = (exponent << DiskFailure::EXPONENT_SHIFT) | low;
+                let skip = DiskFailure::from_choice(choice).skip;
+                assert!(skip >= (1 << exponent) - 1);
+                assert!(skip <= (2 << exponent) - 2);
+                counts[usize::try_from((skip + 1).ilog2()).unwrap()] += 1;
+            }
+        }
+        assert_eq!(counts, [5; 8]);
+    }
+
+    #[test]
+    fn a_disk_failure_names_its_request_by_ordinal_and_class() {
+        let request = |choice| DiskFailure::from_choice(choice).request();
+        assert_eq!(request(0), "1st plain write");
+        assert_eq!(request(DiskFailure::FLUSH_BIT | (1 << 60)), "2nd flush");
+        assert_eq!(request(DiskFailure::FLUSH_BIT | (1 << 60) | 1), "3rd flush");
+        assert_eq!(request((3 << 60) | 3), "11th plain write");
+        assert_eq!(request((3 << 60) | 5), "13th plain write");
+        assert_eq!(request((4 << 60) | 6), "22nd plain write");
+        assert_eq!(request(u64::MAX), "255th flush");
+        assert_eq!(DiskRequestClass::Write.plural(), "plain writes");
+        assert_eq!(DiskRequestClass::Flush.plural(), "flushes");
     }
 
     #[test]

@@ -13,8 +13,9 @@ use rustix::mount::{MountFlags, MountPropagationFlags, UnmountFlags};
 
 use crate::bundle::DiskSpec;
 use crate::disk::{
-    self, DRAIN_MARK, DiskMode, FORMAT_MARK, Flip, Folded, LogEntry, LogError, Memory, Plan,
-    RAM_DEVICE_BYTES, RAM_DEVICES_PER_DISK, SECTOR_BYTES, Sectors, dm,
+    self, CloseSync, DRAIN_MARK, DiskMode, FORMAT_MARK, FailOnceReport, FailOnceStatus, Flip,
+    Folded, LogEntry, LogError, Memory, Plan, RAM_DEVICE_BYTES, RAM_DEVICES_PER_DISK, SECTOR_BYTES,
+    Sectors, dm,
 };
 
 const RAM_MAJOR: u32 = 1;
@@ -312,10 +313,6 @@ impl Mapper {
         self.resume(name)
     }
 
-    fn fail(&self, name: &str, sectors: u64) -> Result<(), String> {
-        self.replace(name, sectors, "error", "")
-    }
-
     fn status(&self, name: &str) -> Result<String, String> {
         let reply = self.call(
             dm::TABLE_STATUS,
@@ -377,6 +374,7 @@ struct Disk {
     folded: Folded,
     folding: Option<JoinHandle<Result<Folded, String>>>,
     compacted: Vec<String>,
+    reports: Vec<FailOnceReport>,
 }
 
 impl Disk {
@@ -410,16 +408,55 @@ impl Disk {
             .path)
     }
 
-    fn apply_mode(&self, mapper: &Mapper) -> Result<(), String> {
-        let (target, params) = self.mode.table(&self.log);
-        mapper.replace(&self.name(), self.sectors(), target, &params)
+    fn replace_table(
+        &mut self,
+        mapper: &Mapper,
+        outgoing: DiskMode,
+        unmounting: bool,
+        target: &str,
+        params: &str,
+    ) -> Result<(), String> {
+        let name = self.name();
+        mapper.suspend(&name)?;
+        let replaced = self
+            .report_outgoing(mapper, &name, outgoing, unmounting)
+            .and_then(|()| mapper.load(&name, self.sectors(), target, params));
+        let resumed = mapper.resume(&name);
+        replaced.and(resumed)
     }
 
-    fn restore_mode(&self, mapper: &Mapper) -> Result<(), String> {
+    fn report_outgoing(
+        &mut self,
+        mapper: &Mapper,
+        name: &str,
+        outgoing: DiskMode,
+        unmounting: bool,
+    ) -> Result<(), String> {
+        let DiskMode::FailOnce(failure) = outgoing else {
+            return Ok(());
+        };
+        let line = mapper.status(name)?;
+        let status = FailOnceStatus::parse(&line)
+            .ok_or_else(|| format!("{name}: harmony-once status {line:?}"))?;
+        self.reports.push(FailOnceReport {
+            node: self.spec.node,
+            failure,
+            status,
+            unmounted: unmounting,
+        });
+        Ok(())
+    }
+
+    fn apply_mode(&mut self, mapper: &Mapper, outgoing: DiskMode) -> Result<(), String> {
+        let (target, params) = self.mode.table(&self.log);
+        self.replace_table(mapper, outgoing, false, target, &params)
+    }
+
+    fn restore_mode(&mut self, mapper: &Mapper) -> Result<(), String> {
         if self.mode == DiskMode::Normal {
             return Ok(());
         }
-        self.apply_mode(mapper)
+        self.apply_mode(mapper, DiskMode::Normal)
     }
 
     fn mount(&self, device: &Path) -> Result<(), String> {
@@ -447,6 +484,25 @@ impl Disk {
             File::open(&self.spec.path).map_err(|error| format!("{}: {error}", self.spec.path))?;
         disk::journal_failed(rustix::fs::syncfs(&root).map_err(io::Error::from))
             .map_err(|error| format!("sync {}: {error}", self.spec.path))
+    }
+
+    fn touch(&self) -> Result<(), String> {
+        let root =
+            File::open(&self.spec.path).map_err(|error| format!("{}: {error}", self.spec.path))?;
+        let stat = rustix::fs::fstat(&root)
+            .map_err(|error| format!("stat {}: {error}", self.spec.path))?;
+        let times = rustix::fs::Timestamps {
+            last_access: rustix::fs::Timespec {
+                tv_sec: stat.st_atime,
+                tv_nsec: stat.st_atime_nsec as _,
+            },
+            last_modification: rustix::fs::Timespec {
+                tv_sec: 0,
+                tv_nsec: rustix::fs::UTIME_OMIT,
+            },
+        };
+        rustix::fs::futimens(&root, &times)
+            .map_err(|error| format!("touch {}: {error}", self.spec.path))
     }
 
     fn sync(&self) -> Result<(), String> {
@@ -527,7 +583,7 @@ impl Disk {
         mapper.suspend(&log_name)?;
         self.finish_fold()?;
         self.retire_log(mapper, "error", "")?;
-        mapper.fail(&name, self.sectors())?;
+        self.replace_table(mapper, self.mode, true, "error", "")?;
         rustix::mount::unmount(Path::new(&self.spec.path), UnmountFlags::DETACH)
             .map_err(|error| format!("unmount {}: {error}", self.spec.path))?;
         mapper.remove(&name)?;
@@ -671,6 +727,7 @@ impl Disks {
                 folded: Folded::default(),
                 folding: None,
                 compacted: Vec::new(),
+                reports: Vec::new(),
             };
             let device = disk.attach(&mapper)?;
             disk.format(&mapper, &device, uid, gid)?;
@@ -728,14 +785,26 @@ impl Disks {
         Ok(Some(Corruption { flip, unmountable }))
     }
 
-    pub fn failed(&mut self, node: u16, sync: bool) -> Result<bool, String> {
+    pub fn failed(&mut self, node: u16, sync: Option<CloseSync>) -> Result<bool, String> {
         let Some((_, disk)) = self.find(node) else {
             return Ok(false);
         };
-        if sync && disk.sync_failed()? {
-            return Ok(true);
+        match sync {
+            Some(CloseSync::ReportErrors) if disk.sync_failed()? => return Ok(true),
+            Some(CloseSync::IgnoreErrors) => {
+                let _ = disk.touch();
+                let _ = disk.sync();
+            }
+            Some(CloseSync::ReportErrors) | None => {}
         }
         disk.read_only()
+    }
+
+    pub fn take_fail_once_reports(&mut self) -> Vec<FailOnceReport> {
+        self.disks
+            .iter_mut()
+            .flat_map(|disk| std::mem::take(&mut disk.reports))
+            .collect()
     }
 
     pub fn remount(&mut self, node: u16) -> Result<Option<Plan>, String> {
@@ -755,8 +824,8 @@ impl Disks {
         let Some((mapper, disk)) = self.find(node) else {
             return Ok(false);
         };
-        disk.mode = mode;
-        disk.apply_mode(mapper)?;
+        let outgoing = std::mem::replace(&mut disk.mode, mode);
+        disk.apply_mode(mapper, outgoing)?;
         Ok(true)
     }
 

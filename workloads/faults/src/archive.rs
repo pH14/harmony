@@ -168,6 +168,7 @@ pub fn sample_profiled_action(
             12,
             !vocabulary.checksummed().is_empty(),
         ),
+        (FaultKind::DiskFailOnce, 15, disks),
         (FaultKind::PowerLossAll, 9, disks && several),
         (FaultKind::Clock, 13, vocabulary.clock_faults()),
         (
@@ -233,6 +234,7 @@ pub fn sample_profiled_action(
         10 => FaultOperation::DiskError(disk(rand)?, ticks),
         11 => FaultOperation::DiskStall(disk(rand)?, ticks),
         12 => FaultOperation::DiskCorrupt(checksummed(rand)?, ticks),
+        15 => FaultOperation::DiskFailOnce(disk(rand)?, ticks),
         13 => {
             let (offset_ms, rate_ppm) = clock_shift(rand)?;
             FaultOperation::Clock {
@@ -631,6 +633,7 @@ mod tests {
             FaultOperation::ClockAll { .. } => 14,
             FaultOperation::EndFaults(_) => 15,
             FaultOperation::PauseParked { .. } => 16,
+            FaultOperation::DiskFailOnce(..) => 17,
         };
         for _ in 0..2_000 {
             let action =
@@ -643,7 +646,8 @@ mod tests {
                 | FaultOperation::PowerLossAll(_) => {}
                 FaultOperation::PowerLoss(node, _)
                 | FaultOperation::DiskError(node, _)
-                | FaultOperation::DiskStall(node, _) => {
+                | FaultOperation::DiskStall(node, _)
+                | FaultOperation::DiskFailOnce(node, _) => {
                     assert!(vocabulary.disks().contains(&node));
                 }
                 FaultOperation::DiskCorrupt(node, _) => {
@@ -897,6 +901,7 @@ mod tests {
             FaultOperation::DiskError(node, _) => Some((1, node)),
             FaultOperation::DiskStall(node, _) => Some((2, node)),
             FaultOperation::DiskCorrupt(node, _) => Some((3, node)),
+            FaultOperation::DiskFailOnce(node, _) => Some((4, node)),
             _ => None,
         };
         let none = draws(3, Vec::new());
@@ -906,7 +911,7 @@ mod tests {
         let drawn = some.iter().filter_map(disk_node).collect::<BTreeSet<_>>();
         assert_eq!(
             drawn,
-            (0..4)
+            (0..5)
                 .flat_map(|kind| [(kind, 1), (kind, 2)])
                 .collect::<BTreeSet<_>>()
         );
@@ -965,6 +970,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_node_with_a_disk_draws_a_fail_once() {
+        let failed = |disks: Vec<u16>| {
+            let vocabulary = FaultVocabulary::new(3, Vec::new())
+                .and_then(|vocabulary| vocabulary.with_disks(disks))
+                .expect("vocabulary");
+            draw_operations(&vocabulary, 12)
+                .iter()
+                .filter_map(|operation| match *operation {
+                    FaultOperation::DiskFailOnce(node, _) => Some(node),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        assert!(failed(Vec::new()).is_empty());
+        assert_eq!(failed(vec![0, 2]), BTreeSet::from([0, 2]));
+    }
+
+    #[test]
+    fn a_bundle_without_a_disk_draws_what_it_drew_before_disk_fail_once() {
+        use sha2::{Digest, Sha256};
+
+        let vocabulary = FaultVocabulary::new(3, vec![1])
+            .expect("vocabulary")
+            .with_instrumented_events(true)
+            .with_clock_faults(true);
+        let mut rand = RomuDuoJrRand::with_seed(29);
+        let mut digest = Sha256::new();
+        for _ in 0..2_000 {
+            let action = sample_action(&mut rand, &vocabulary, 0b111, TICKS, None).expect("draw");
+            digest.update(postcard::to_allocvec(&action).expect("encode"));
+        }
+        assert_eq!(
+            format!("{:x}", digest.finalize()),
+            "903f674725c6517f3538dd51064571539d84b983a0d490384fc609d8b1b451eb"
+        );
+    }
+
+    #[test]
     fn an_excluded_fault_kind_is_never_drawn() {
         let full = FaultVocabulary::new(3, vec![1])
             .and_then(|vocabulary| vocabulary.with_disks(vec![0, 1, 2]))
@@ -986,6 +1029,7 @@ mod tests {
             FaultOperation::DiskError(..) => Some(FaultKind::DiskError),
             FaultOperation::DiskStall(..) => Some(FaultKind::DiskStall),
             FaultOperation::DiskCorrupt(..) => Some(FaultKind::DiskCorrupt),
+            FaultOperation::DiskFailOnce(..) => Some(FaultKind::DiskFailOnce),
             FaultOperation::EventKill { .. } => Some(FaultKind::EventKill),
             FaultOperation::EventPark { .. } => Some(FaultKind::EventPark),
             FaultOperation::Clock { .. } => Some(FaultKind::Clock),

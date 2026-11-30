@@ -124,6 +124,7 @@ mod runtime {
     use harmony_sdk::{Point, Sdk};
     use harmony_supervisor::blockdev::{COMPACT_POLL_TICKS, Disks};
     use harmony_supervisor::bundle::{Bundle, HookSpec, NodeSpec, parse_bundle};
+    use harmony_supervisor::disk::FailOnceReport;
     use harmony_supervisor::evidence::CheckEvidence;
     use harmony_supervisor::memory::{OOM_POLL_TICKS, OomWatch, VMSTAT_PATH};
     use harmony_supervisor::page::{PageMapping, PageRecord};
@@ -1044,7 +1045,9 @@ mod runtime {
             .map_err(|error| format!("setup_complete: {error}"))?;
         log(0, "setup complete");
 
-        let mut supervisor = Supervisor::new(nodes.len()).with_heal(bundle.heal);
+        let mut supervisor = Supervisor::new(nodes.len())
+            .with_disks(bundle.disks.iter().map(|disk| disk.node))
+            .with_heal(bundle.heal);
         let result = poll_loop(
             spec,
             &bundle,
@@ -1327,6 +1330,7 @@ mod runtime {
                 supervisor,
             )?;
             supervisor.note_recovery_pending(runtime.recovery.is_fault_pending());
+            supervisor.note_workload_ready(!runtime.recovery.is_pending());
             let actions = supervisor.poll(&standing, &deaths);
             report_node_exits(
                 supervisor,
@@ -1338,14 +1342,16 @@ mod runtime {
             for (index, &action) in actions.iter().enumerate() {
                 log(tick, &action.describe());
                 let check = supervisor.remount_check(&actions, index);
-                if let Some(check) = check.filter(|check| !check.closing) {
+                if let Some(check) = check.filter(|check| check.closing.is_none()) {
                     remount_read_only_disk(check, nodes, supervisor, &mut runtime, tick)?;
                 }
                 apply(action, spec, bundle, nodes, supervisor, &mut runtime, tick)?;
-                if let Some(check) = check.filter(|check| check.closing) {
+                report_fail_once(supervisor, &mut runtime, tick)?;
+                if let Some(check) = check.filter(|check| check.closing.is_some()) {
                     remount_read_only_disk(check, nodes, supervisor, &mut runtime, tick)?;
                 }
             }
+            supervisor.check_table_leaves()?;
             if tick.is_multiple_of(COMPACT_POLL_TICKS) {
                 for compacted in runtime.disks.compact()? {
                     log(tick, &compacted);
@@ -1556,7 +1562,7 @@ mod runtime {
             let Some(exit) = status.as_ref().and_then(process::unexpected_exit) else {
                 continue;
             };
-            if supervisor.disk_faulted(*node) {
+            if supervisor.exit_excused(*node) {
                 continue;
             }
             if !recovery_pending {
@@ -1635,6 +1641,28 @@ mod runtime {
         Err(error)
     }
 
+    fn report_fail_once(
+        supervisor: &mut Supervisor,
+        runtime: &mut HookRuntime,
+        tick: u64,
+    ) -> Result<(), String> {
+        note_fail_once_reports(supervisor, runtime.disks.take_fail_once_reports(), tick)
+    }
+
+    fn note_fail_once_reports(
+        supervisor: &mut Supervisor,
+        reports: Vec<FailOnceReport>,
+        tick: u64,
+    ) -> Result<(), String> {
+        for report in reports {
+            log(tick, &report.describe());
+            if !report.unmounted {
+                supervisor.note_table_left(report.node, report.failed())?;
+            }
+        }
+        Ok(())
+    }
+
     fn remount_read_only_disk(
         check: RemountCheck,
         nodes: &mut [Node],
@@ -1650,10 +1678,12 @@ mod runtime {
             supervisor.note_killed_for_remount(node);
         }
         if let Some(plan) = runtime.disks.remount(node)? {
+            report_fail_once(supervisor, runtime, tick)?;
             log(
                 tick,
                 &format!("node {node} failed disk remounted: {}", plan.describe()),
             );
+            supervisor.note_disk_remounted(node);
         }
         supervisor.note_process_transition();
         Ok(())
@@ -1686,7 +1716,7 @@ mod runtime {
                 }
                 supervisor.note_process_transition();
             }
-            Action::SetDiskMode { node, mode } => {
+            Action::SetDiskMode { node, mode, .. } => {
                 if runtime.disks.set_mode(node, mode)? {
                     supervisor.note_process_transition();
                 }
@@ -2256,9 +2286,10 @@ mod runtime {
     #[cfg(test)]
     mod tests {
         use super::{
-            Action, EventChannel, EventCommand, ParkedOutcome, Supervisor, events,
-            inherit_event_fd, node_exit_violations, retire_node_child,
+            Action, EventChannel, EventCommand, FailOnceReport, ParkedOutcome, Supervisor, events,
+            inherit_event_fd, node_exit_violations, note_fail_once_reports, retire_node_child,
         };
+        use harmony_supervisor::disk::FailOnceStatus;
         use harmony_supervisor::reconcile::ActiveWindows;
         use harmony_supervisor::recovery::RecoveryReadiness;
         use process_proto::ProcessAction;
@@ -2330,6 +2361,67 @@ mod runtime {
                 [(1, "exit status 1".to_owned())]
             );
             assert_eq!(supervisor.counters().unexpected_deaths, 1);
+        }
+
+        #[test]
+        fn a_node_exit_after_a_fail_once_window_is_excused_only_if_it_failed_a_request() {
+            let exits = [(0, Some(ExitStatus::from_raw(1 << 8)))];
+            let mut window = ActiveWindows::new();
+            window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
+            let mut inside = Supervisor::new(1);
+            inside.tick(&window, &[]);
+            inside.tick(&window, &[0]);
+            assert!(node_exit_violations(&mut inside, &exits, false).is_empty());
+            for failed in [false, true] {
+                let mut supervisor = Supervisor::new(1);
+                supervisor.tick(&window, &[]);
+                supervisor.tick(&ActiveWindows::new(), &[]);
+                supervisor.note_table_left(0, failed).unwrap();
+                supervisor.tick(&ActiveWindows::new(), &[]);
+                supervisor.tick(&ActiveWindows::new(), &[0]);
+                let violations = node_exit_violations(&mut supervisor, &exits, false);
+                if failed {
+                    assert!(violations.is_empty());
+                    assert_eq!(supervisor.counters().unexpected_deaths, 0);
+                } else {
+                    assert_eq!(violations, [(0, "exit status 1".to_owned())]);
+                    assert_eq!(supervisor.counters().unexpected_deaths, 1);
+                }
+            }
+        }
+
+        #[test]
+        fn a_report_from_a_cut_arms_no_excuse_and_takes_no_table_leave() {
+            let report = |line: &str, unmounted| FailOnceReport {
+                node: 0,
+                failure: process_proto::DiskFailure::from_choice(0),
+                status: FailOnceStatus::parse(line).unwrap(),
+                unmounted,
+            };
+            let mut supervisor = Supervisor::new(1);
+            let mut window = ActiveWindows::new();
+            window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
+            supervisor.tick(&window, &[]);
+            note_fail_once_reports(
+                &mut supervisor,
+                vec![report("12 3 5 WRITE 2048 8", true)],
+                1,
+            )
+            .unwrap();
+            supervisor.check_table_leaves().unwrap();
+            supervisor.tick(&ActiveWindows::new(), &[]);
+            note_fail_once_reports(&mut supervisor, vec![report("4 1 0", false)], 2).unwrap();
+            supervisor.check_table_leaves().unwrap();
+            assert!(
+                note_fail_once_reports(&mut supervisor, vec![report("4 1 0", false)], 3).is_err()
+            );
+            supervisor.tick(&ActiveWindows::new(), &[]);
+            supervisor.tick(&ActiveWindows::new(), &[0]);
+            let exits = [(0, Some(ExitStatus::from_raw(1 << 8)))];
+            assert_eq!(
+                node_exit_violations(&mut supervisor, &exits, false),
+                [(0, "exit status 1".to_owned())]
+            );
         }
 
         #[test]

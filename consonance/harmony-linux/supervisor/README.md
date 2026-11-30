@@ -450,7 +450,7 @@ Every 100 poll ticks the supervisor reads the status of each disk's
 `dm-log-writes` device. A poll tick sleeps 10 ms of guest time and then does
 its work, so the checks are at least a guest second apart; with three database
 nodes they were about 4 guest seconds apart.
-When a disk with no error or stall window open has logged 64 MiB or more, the
+When a disk with no error, stall or fail-once window open has logged 64 MiB or more, the
 supervisor compacts its log:
 
 1. It suspends the disk device without flushing, so no write is in flight,
@@ -504,8 +504,8 @@ waiting write the fold keeps is held twice: once in the copied log or the
 supervisor's previous copy, and once in the new copy.
 
 The log holds what was logged since the last cut or compaction. The supervisor
-bounds one part of it: once it starts polling, it compacts a disk with no error
-or stall window open as soon as a check finds 64 MiB or more allocated in the
+bounds one part of it: once it starts polling, it compacts a disk with no error,
+stall or fail-once window open as soon as a check finds 64 MiB or more allocated in the
 log. The rest depends on the workload, and the supervisor does not bound it:
 everything logged before polling starts (the setup command and node startup),
 what the kernel queues for the log between the last check below 64 MiB and the
@@ -525,7 +525,7 @@ killer run. The OCI runtime allows the container every block device and
 
 ### Disk faults
 
-Three more windows act on a node's disk:
+Four more windows act on a node's disk:
 
 - A disk error window (`DiskError`) loads an `error` table. Every read, write
   and flush fails with `EIO` until the window closes and the linear table
@@ -564,15 +564,79 @@ Three more windows act on a node's disk:
   in place. The choice, mixed with the node index, picks the write, the sector
   within it, the byte and the bit. If the disk then fails to mount, the
   supervisor formats a new filesystem on it and logs the mount error.
+- A fail-once window (`DiskFailOnce { choice }`) loads a `harmony-once` table,
+  a target from the guest kernel's
+  [VM patch series](../linux/patches/README.md). It maps the disk as the linear
+  table does and counts the requests of one class from the moment it loads:
+  plain writes, which are data writes with neither the FUA nor the metadata
+  flag, or flushes, which are empty flushes and data writes with the FUA flag.
+  Each submitted request counts once. Device mapper splits a data write with
+  the preflush flag into an empty flush, whose error it drops, and the data
+  without the flag; the target passes that empty flush uncounted and counts
+  the data, so a jbd2 commit block is one flush, logged as `WRITE|FUA|META`,
+  and a preflush data write without FUA or metadata is one plain write. If the
+  device is suspended between the two stages, the data goes through the next
+  table, so the outgoing table misses that request in its total. ext4
+  tags its journal writes as metadata, so the write class fails file data or
+  metadata written back in place. The target passes the first K requests of the class,
+  fails the next with `EIO`, and passes every later request, so the page cache
+  keeps the data of a failed write and the node keeps running.
+  `DiskFailure::from_choice` in `process-proto` decodes the choice: the top bit
+  picks flushes over plain writes, bits 60 to 62 hold an exponent e, and K is
+  2^e - 1 plus the low e bits of the choice, so K runs from 0 through 254 with
+  each exponent equally likely. Whenever a `harmony-once` table leaves, at the
+  window's close or when a power loss, corruption or remount inside the window
+  reloads it, the supervisor suspends the device, reads the target's status,
+  and logs the outcome before it loads the next table:
+  `node N fail-once disk failed request 5, the 1st plain write: WRITE sector
+  2048 for 8 sectors; 12 requests since the table loaded, 3 of them plain
+  writes`, or `failed no request, since the 2nd flush never came` when the
+  class never reached K + 1 requests. The request number counts every request
+  the table saw, and the operation lists its preflush, FUA and metadata flags.
+  A reloaded table counts again from zero, so a window can fail one request
+  per table load. jbd2 only marks its journal aborted when a commit fails, and
+  ext4 turns that into a read-only filesystem at the next journal handle
+  start, which `syncfs` does not make. So the close first sets the change time
+  of the mount's root, keeping its access and modification times, which starts
+  a handle on the root's own inode and creates nothing on the node's disk; the
+  inode update adds one journal write to the disk's write log. It
+  then calls `syncfs` and ignores its result, because `syncfs` reports the
+  failed write's error to the supervisor's descriptor whether or not the node
+  has already seen it, and treats the close as a host reboot only when the
+  filesystem is read-only or shut down.
 
-When an error and a stall window overlap, the disk returns errors. A power loss
-or corruption remounts the disk with the linear table and then loads the table
-of any open disk window. After any of these windows, the supervisor does not
-report the node exiting on its own for the rest of the execution, because a
-node may stop on purpose when its disk fails. A node that exits during an
-error or stall window stays down until the window closes, then restarts after
-a fault. For a node without a disk, error and stall windows do nothing and a
-corruption window only restarts the node.
+When disk windows overlap, the disk loads the error table while an error
+window is open, then the fail-once table, then the stall table. Once an error
+or stall window has opened, the close that returns the linear table checks the
+sync result as an error window's close does, even when a fail-once window
+closes last. A power loss or corruption remounts the disk with the linear table
+and then loads the table of any open disk window. After an error, stall or
+corruption window, the supervisor does not report the node exiting on its own
+for the rest of the execution, because a node may stop on purpose when its disk
+fails. A fail-once window excuses an exit from its opening until the first poll
+tick after its close, since the supervisor processes the deaths it reaps before
+it ends an excuse. If a table of the window failed a request and no power loss,
+corruption or remount replaced it, the error can wait in the page cache and
+reach the node at a later `fsync`. The supervisor decides the excuse in the
+step where that table leaves the mounted disk, and the poll loop hands it each
+report from such a replacement in order; a report with no table leave, or a
+table leave with no report by the end of the poll, stops the run with an error.
+If the node restarts in or after that step, the restarted node is excused until
+the first poll tick at which no readiness probe is pending. Otherwise the
+node's next exit is excused whenever it comes, and that excuse ends the same
+way after the node next restarts, for any cause. A restart inside the window
+after the failed request is treated like one before it, so the new process's
+next exit is excused until it restarts and is ready. A process restarted after
+the failure that opens the file before any process has seen the kept error can
+get `EIO` from its first `fsync` after it is ready, and that exit is reported.
+A power loss, corruption or remount unmounts the filesystem and drops the page
+cache with any kept error, so it ends the excuse, and a table it replaces
+leaves none; a table loaded after it, even later in the same poll, can still
+leave an excuse. A window that failed no request excuses no later exit. A node
+that exits during an error, stall or fail-once window stays down until the
+window closes, then restarts after a fault. For a node without a disk, error,
+stall and fail-once windows do nothing and a corruption window only restarts
+the node.
 
 A power loss, corruption or read-only remount runs inside the supervisor's
 poll loop and takes from about 200 ms to a few seconds of guest time, growing

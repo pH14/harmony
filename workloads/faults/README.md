@@ -240,6 +240,7 @@ timing:
 | `DiskError(node, ticks)` | every read, write and flush on the node's disk fails with `EIO` for the window; drawn only for a node with a `disk` line |
 | `DiskStall(node, ticks)` | every request to the node's disk waits until the window closes; drawn only for a node with a `disk` line |
 | `DiskCorrupt(node, ticks)` | the node is killed, one bit flips in a block it wrote since its disk was last cut, and it comes back after a quarter of the window, as in `Restart`; drawn only for a node whose `disk` line has the `checksummed` flag |
+| `DiskFailOnce(node, ticks)` | from the window's start, the node's disk passes the first K requests of one class, fails the next with `EIO` and passes every later one, with the class and K set by the action's `choice`; the page cache stays as it was, and the node keeps running; drawn only for a node with a `disk` line |
 | `Pause(node, ticks)` | the node is stopped for the window, then continued; a role pause's window starts with the role lead |
 | `PauseParked(node, edges, hold, ticks, target)` | a parked pause (ours): the node is stopped for `ticks`, and from the resume a park counts for another `ticks`, so the action's window is twice `ticks`, plus the role lead for a role pause; the park counts one per edge from the resume, so the thread whose `edges`-th counted edge after the resume comes is held for the hold, with the optional target as in `EventPark`; never drawn on its own, only in place of a `Pause` under `resume_park` |
 | `Restart(node, ticks)` | the node is killed and comes back after a quarter of the window, at least one tick |
@@ -331,7 +332,8 @@ capability off and the search never draws a clock action there.
 A search can leave out fault kinds. The faults package option
 `exclude_faults` (in `[workload.options]` of `harmony.toml`) lists them by
 name: `kill`, `kill_all`, `pause`, `restart`, `hook`, `power_loss`,
-`power_loss_all`, `disk_error`, `disk_stall`, `disk_corrupt`, `event_kill`,
+`power_loss_all`, `disk_error`, `disk_stall`, `disk_corrupt`,
+`disk_fail_once`, `event_kill`,
 `event_park`, `clock` and `clock_all`. The search then never draws them. `Wait` is always drawn. The
 search records the excluded kinds in its vocabulary identifier, so a resumed
 search keeps them. A run of recorded actions records the same vocabulary, so a
@@ -466,7 +468,8 @@ action's key, so two choices never share a cached snapshot. A choice of zero
 keeps the unmixed seed. A power-loss action also uses its choice to pick how
 many unflushed writes each disk keeps; a choice of zero keeps none. A
 `DiskCorrupt` action uses its choice to pick the write, byte and bit it
-corrupts. The guest kernel's `getrandom` state is restored with
+corrupts. A `DiskFailOnce` action uses its choice to pick the class and K, as
+[Failing one disk request](#failing-one-disk-request) describes. The guest kernel's `getrandom` state is restored with
 the snapshot and is not reseeded, so decisions drawn from it repeat across
 continuations.
 
@@ -502,8 +505,8 @@ use always carries it.
 The `fault.node` site (ours) is the target node of a fault, asked on the host.
 Its labels are node ids, as in the action text form `Pause[1, …]`, because
 the vocabulary keeps no node names. A freshly drawn `Kill`, `Pause`, `PauseParked`,
-`Restart` or `Clock` action offers every node, `PowerLoss`, `DiskError` and
-`DiskStall` offer the nodes with a disk, and `DiskCorrupt` offers the
+`Restart` or `Clock` action offers every node, `PowerLoss`, `DiskError`,
+`DiskStall` and `DiskFailOnce` offer the nodes with a disk, and `DiskCorrupt` offers the
 checksummed ones. A role pause offers no node, so it is never asked and writes
 no row. An event kind keeps its drawn node, because the node comes
 from runtime readiness. A `PauseParked` offers every node, and its park moves
@@ -611,6 +614,87 @@ carries. An input is fully described by its encoded window list and one
 branch installs it. A hold still running when an event-park window closes
 continues after the window, so the next actions can overlap the held thread.
 The park counts as a pending fault until that hold ends.
+
+### Failing one disk request
+
+`DiskFailOnce` fails one block request on a node's disk while the node keeps
+running and its page cache stays as it was. A database that loses one write
+or one flush this way can go on serving data its disk never stored, or report
+success for data it lost, which a node that stops at its first disk error does
+not show. The action becomes a process window,
+`ProcessAction::DiskFailOnce { choice }` in `process-proto`, and the
+supervisor loads the node disk's `harmony-once` device-mapper table for the
+window ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults),
+[kernel patches](../../consonance/harmony-linux/linux/patches/README.md)).
+
+The table counts the requests of one class from the moment it loads, and each
+submitted request counts once. The write class is a data write with neither
+the FUA nor the metadata flag, so ext4's journal writes pass and the failed
+write is file data or metadata written back in place. The flush class is an
+empty flush or a data write with the FUA flag, such as a jbd2 commit block.
+The table passes the first K requests of its class, fails the next with `EIO`,
+and passes every later one. `DiskFailure::from_choice` decodes the action's
+`choice`: the top bit picks flushes over plain writes, bits 60 to 62 hold an
+exponent e from 0 through 7, and K is 2^e - 1 plus the low e bits of the
+choice. K is then log-uniform from 0 through 254, and a choice of zero fails
+the first plain write. A choice with only the top bit set fails the first
+flush. The explanation tables name the request, as in `fail the 3rd flush on
+n2's disk within 0.64 s`.
+
+A power loss, a corruption or a remount of the node's disk inside the window
+loads a new table, which counts from zero again, so a window can fail one
+request per table load. Each time a table leaves, at the window's close or at
+a reload, the supervisor logs which request it failed, by its number among the
+table's requests, its operation and flags, its first sector and its length, or
+that the class never reached K + 1 requests. A node exit inside the window is
+excused. If a table of the window failed a request and no power loss,
+corruption or remount replaced it, the node's next exit is excused whenever it
+comes, because the error can wait in the page cache and reach the node at a
+later `fsync`; that excuse ends once the node restarts, for any cause, and
+passes its ready probe. A node that restarts when or after that table leaves
+is excused only until it is ready, and a restart inside the window after the
+failed request counts as one before it. A process restarted after the failure
+that opens the file before any process has seen the kept error can get `EIO`
+from its first `fsync` after it is ready, and that exit is reported. A power
+loss, corruption or remount drops the page cache, so it ends the excuse. A
+window that failed no request excuses no exit after its close. The close
+updates the change time of the disk's root, which adds a journal write to the
+disk's write log. The draw offers the nodes with a disk, the
+vocabulary names the kind `disk_fail_once`, and one window lasts the action's
+duration.
+
+[`tests/disk-fail-once`](tests/disk-fail-once) runs the fault with one node, a
+16 MiB disk and no database. Its node program writes pattern A to a page of a
+file on the disk and calls `fsync`, waits for a hook, writes pattern B over
+the page and syncs it, reads the page, and calls `fdatasync`. After a restart
+it reads the page. It reports each result as an SDK `Sometimes` message and
+opens the file without access-time updates, so that its reads start no
+journal handle. Hook 1 has it sync B with `fdatasync`, which needs no journal
+commit for an overwrite, and hook 2 with `fsync`, which also commits the
+inode's new modification time. `write.json` fails the first plain write in
+the window and `flush.json` the first flush, both after hook 1, and
+`commit.json` fails the first flush after hook 2, which is the jbd2 commit
+block. Each ends with a `PowerLoss` of the node that keeps no unflushed write.
+With the write class, the first sync fails with `EIO`, the read returns
+pattern B from the page cache, `fdatasync` succeeds, and after the power loss
+the disk holds pattern A. With the flush class, the write of B reaches the
+disk and its flush fails, so the first sync fails with `EIO`; `fdatasync`
+sends a flush that passes, so after the power loss the disk holds pattern B.
+Neither close remounts the disk. With the commit, the failed commit block
+aborts ext4's journal and the sync fails with `EIO`. The later `fdatasync`
+waits on no new transaction and succeeds, and the filesystem stays writable,
+because ext4 sees the abort only at its next journal handle. The timestamp
+update the supervisor makes on the disk's root at the close starts that
+handle, the filesystem goes read-only, and the supervisor restarts the node on
+the remounted disk.
+
+`run.sh HARMONY KERNEL INITRAMFS OUT` builds the image with podman from local
+base images for the host's architecture, replays each input twice with
+`harmony debug run --repeat 2`, and runs `check.py`, which requires these
+messages, one supervisor line naming the failed request of the expected class
+and the expected number of remounts in each replay, and the same lines and
+messages in both replays. It needs KVM and a guest kernel and initramfs built
+from the same tree, so CI does not run it.
 
 ## Execution
 
@@ -1375,8 +1459,8 @@ semantic events. Snapshot and schedule IDs never enter that commitment. Missing
 KVM history cannot be replaced by an empty commitment. UML carries no ordered
 normalized-event commitment and remains uncertified for whole state.
 
-The VM stream and snapshot formats are v15 and v11, and the UML formats v12 and v7. The action policy
-is `fault-action-duration-coverage-v7-parked-pause`; older contracts are refused.
+The VM stream and snapshot formats are v16 and v13, and the UML formats v13 and v9. The action policy
+is `fault-action-duration-coverage-v8-disk-fail-once`; older contracts are refused.
 
 Restoring a source snapshot compares its independently captured receipt and
 reconstructs the SDK observation before using that saved observation, including
@@ -1616,7 +1700,7 @@ before its certified endpoint ends the requested action with stop
 `Unexpected`; that action has no endpoint, so the target folds nothing, and
 the state has no key and counts no stage fall. A target without the
 strategy's keys also folds nothing and gives each action endpoint no key. The snapshot codec
-`fault-history-dag-v7` and the campaign stream and checkpoint formats carry
+`fault-history-dag-v8` and the campaign stream and checkpoint formats carry
 both. A rooted search (`search --from BRANCH`) starts the accumulator at the
 root: a branch root carries only its endpoint observation, so its accumulator
 is that observation folded into a fresh accumulator, as at genesis.
@@ -1809,7 +1893,7 @@ extending the receipt. A relabelled endpoint proof refuses even when its other
 binding fields are unchanged. The combined worker protocol requires host hello5;
 both incompatible hello4 schemas and all older versions are refused.
 
-The shared history codec is `fault-history-dag-v7`, whose endpoint frame also
+The shared history codec is `fault-history-dag-v8`, whose endpoint frame also
 carries the snapshot's accumulator, observed key and the endpoint observation's
 kept first-crossing sites. Every receipt frame retains
 its ordinary-unqualified `assurance_identity`, includes it in the semantic node
