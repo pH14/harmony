@@ -664,11 +664,8 @@ impl ProcessSupervisor {
     }
 
     pub fn note_disk_remounted(&mut self, node: u16) {
-        let index = usize::from(node);
-        if let (Some(state), Some(leaves)) =
-            (self.nodes.get_mut(index), self.table_leaves.get_mut(index))
-        {
-            state.disk_remounted(leaves);
+        if let Some(state) = self.nodes.get_mut(usize::from(node)) {
+            state.failed_request = FailedRequestExcuse::None;
         }
     }
 
@@ -1603,6 +1600,69 @@ mod tests {
         sup.note_table_left(0, true).unwrap();
         sup.check_table_leaves().unwrap();
         assert_eq!(sup.nodes[0].failed_request, FailedRequestExcuse::None);
+    }
+
+    #[test]
+    fn a_power_loss_in_the_step_of_a_fail_once_close_voids_only_earlier_tables() {
+        let mut sup = Supervisor::new(1);
+        sup.tick(
+            &active(&[(0, ProcessAction::DiskFailOnce { choice: 0 })]),
+            &[],
+        );
+        let power = active(&[(0, ProcessAction::PowerLoss { choice: 0 })]);
+        let actions = sup.tick(&power, &[]);
+        assert!(matches!(actions[0], Action::PowerLoss { .. }));
+        assert!(matches!(actions[1], Action::SetDiskMode { .. }));
+        sup.note_table_left(0, true).unwrap();
+        sup.check_table_leaves().unwrap();
+        assert_eq!(
+            sup.nodes[0].failed_request,
+            FailedRequestExcuse::UntilRestart
+        );
+    }
+
+    #[test]
+    fn a_remount_between_reports_leaves_the_later_tables_of_the_poll_pending() {
+        let mut sup = Supervisor::new(1);
+        let window = active(&[(0, ProcessAction::DiskFailOnce { choice: 0 })]);
+        sup.tick(&window, &[]);
+        let actions = sup.tick_steps(&[ActiveWindows::new(), window, ActiveWindows::new()], &[]);
+        assert_eq!(actions.len(), 3);
+        sup.note_table_left(0, true).unwrap();
+        sup.note_disk_remounted(0);
+        assert_eq!(sup.nodes[0].failed_request, FailedRequestExcuse::None);
+        sup.note_table_left(0, true).unwrap();
+        sup.check_table_leaves().unwrap();
+        assert_eq!(
+            sup.nodes[0].failed_request,
+            FailedRequestExcuse::UntilRestart
+        );
+    }
+
+    #[test]
+    fn each_report_applies_the_restart_flag_of_its_own_table_leave() {
+        let mut sup = Supervisor::new(1);
+        let first_once = (0, ProcessAction::DiskFailOnce { choice: 0 });
+        let second_once = (0, ProcessAction::DiskFailOnce { choice: 1 << 60 });
+        let first = active(&[first_once]);
+        let second = active(&[second_once]);
+        let first_restarting = active(&[first_once, (0, ProcessAction::Restart)]);
+        let second_restarting = active(&[second_once, (0, ProcessAction::Restart)]);
+        sup.note_workload_ready(false);
+        sup.tick(&first, &[]);
+        assert_eq!(sup.tick(&first_restarting, &[]), [Action::Kill(0)]);
+        assert_eq!(sup.tick(&first_restarting, &[0]), []);
+        let actions = sup.tick_steps(&[second_restarting, second, ActiveWindows::new()], &[]);
+        assert_eq!(actions.len(), 3);
+        assert_eq!(actions[1], restart(true)[0]);
+        sup.note_table_left(0, true).unwrap();
+        assert_eq!(sup.nodes[0].failed_request, FailedRequestExcuse::UntilReady);
+        sup.note_table_left(0, true).unwrap();
+        sup.check_table_leaves().unwrap();
+        assert_eq!(
+            sup.nodes[0].failed_request,
+            FailedRequestExcuse::UntilRestart
+        );
     }
 
     #[test]
