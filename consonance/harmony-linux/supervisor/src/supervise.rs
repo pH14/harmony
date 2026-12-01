@@ -160,7 +160,7 @@ struct NodeState {
     failed_request: FailedRequestExcuse,
     closed_fail_once: bool,
     death_excused: bool,
-    death_failed_request: bool,
+    exited_with_table: bool,
     published_park: Option<EventPark>,
 }
 
@@ -182,6 +182,7 @@ impl NodeState {
 
     fn disk_remounted(&mut self, leaves: &mut VecDeque<TableLeave>) {
         self.failed_request = FailedRequestExcuse::None;
+        self.exited_with_table = false;
         for leave in leaves {
             leave.void = true;
         }
@@ -192,6 +193,7 @@ impl NodeState {
 struct TableLeave {
     restarted: bool,
     void: bool,
+    exited: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +205,7 @@ pub struct ProcessSupervisor {
     event_kill_armed: Vec<EventKillWindow>,
     event_kill_fired: Vec<EventKillWindow>,
     natural_deaths: Vec<u16>,
+    failed_request_exits: Vec<u16>,
     recovery_pending: bool,
     workload_ready: bool,
     clocks: Vec<i64>,
@@ -234,7 +237,7 @@ impl ProcessSupervisor {
                     failed_request: FailedRequestExcuse::None,
                     closed_fail_once: false,
                     death_excused: false,
-                    death_failed_request: false,
+                    exited_with_table: false,
                     published_park: None,
                 };
                 node_count
@@ -245,6 +248,7 @@ impl ProcessSupervisor {
             event_kill_armed: Vec::new(),
             event_kill_fired: Vec::new(),
             natural_deaths: Vec::new(),
+            failed_request_exits: Vec::new(),
             recovery_pending: false,
             workload_ready: true,
             clocks: vec![0; node_count],
@@ -281,6 +285,10 @@ impl ProcessSupervisor {
 
     pub fn take_natural_deaths(&mut self) -> Vec<u16> {
         std::mem::take(&mut self.natural_deaths)
+    }
+
+    pub fn take_failed_request_exits(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.failed_request_exits)
     }
 
     pub fn note_recovery_pending(&mut self, pending: bool) {
@@ -320,22 +328,30 @@ impl ProcessSupervisor {
         self.counters.ticks += 1;
         for state in &mut self.nodes {
             state.death_excused = false;
-            state.death_failed_request = false;
         }
         for &node in deaths {
             let natural = {
-                let Some(state) = self.nodes.get_mut(usize::from(node)) else {
+                let index = usize::from(node);
+                let Some(state) = self.nodes.get_mut(index) else {
                     continue;
                 };
                 let event_kill_death = state.event_kill_death;
                 state.event_kill_death = false;
                 let excused = state.excused();
                 state.death_excused = excused;
-                state.death_failed_request = state.failed_request != FailedRequestExcuse::None;
                 if !state.alive {
                     continue;
                 }
-                let natural = !state.expected_down && !event_kill_death && !excused;
+                let own = !state.expected_down && !event_kill_death;
+                if own && state.failed_request != FailedRequestExcuse::None {
+                    self.failed_request_exits.push(node);
+                } else if own
+                    && self.disks[index]
+                    && matches!(self.previous.node(node).disk_mode(), DiskMode::FailOnce(_))
+                {
+                    state.exited_with_table = true;
+                }
+                let natural = own && !excused;
                 state.restart_after_fault = state.expected_down || event_kill_death || excused;
                 state.alive = false;
                 state.paused = false;
@@ -432,7 +448,11 @@ impl ProcessSupervisor {
                     }
                 }
                 if matches!(was.disk_mode(), DiskMode::FailOnce(_)) && self.disks[index] {
-                    leaves.push_back(TableLeave::default());
+                    leaves.push_back(TableLeave {
+                        exited: state.exited_with_table,
+                        ..TableLeave::default()
+                    });
+                    state.exited_with_table = false;
                 }
                 if !matches!(mode, DiskMode::FailOnce(_)) && state.exit_excuse == ExitExcuse::Window
                 {
@@ -637,7 +657,7 @@ impl ProcessSupervisor {
         }
     }
 
-    pub fn note_table_left(&mut self, node: u16, failed: bool) -> Result<(), String> {
+    pub fn note_table_left(&mut self, node: u16, failed: bool) -> Result<bool, String> {
         let index = usize::from(node);
         let leave = self
             .table_leaves
@@ -651,7 +671,7 @@ impl ProcessSupervisor {
                 FailedRequestExcuse::UntilRestart
             };
         }
-        Ok(())
+        Ok(failed && leave.exited)
     }
 
     pub fn check_table_leaves(&self) -> Result<(), String> {
@@ -670,6 +690,7 @@ impl ProcessSupervisor {
     pub fn note_disk_remounted(&mut self, node: u16) {
         if let Some(state) = self.nodes.get_mut(usize::from(node)) {
             state.failed_request = FailedRequestExcuse::None;
+            state.exited_with_table = false;
         }
     }
 
@@ -852,13 +873,6 @@ impl ProcessSupervisor {
         self.nodes
             .get(usize::from(node))
             .is_some_and(|state| state.death_excused || state.excused())
-    }
-
-    #[must_use]
-    pub fn exit_excused_by_failed_request(&self, node: u16) -> bool {
-        self.nodes.get(usize::from(node)).is_some_and(|state| {
-            state.death_failed_request || state.failed_request != FailedRequestExcuse::None
-        })
     }
 
     #[must_use]

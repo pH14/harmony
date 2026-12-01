@@ -494,8 +494,7 @@ pub fn recovery_record(violation: Option<(u64, u64)>) -> String {
 
 pub const FAIL_ONCE_WRITE_ASSERTION: &str = "disk: a fail-once window failed a plain write";
 pub const FAIL_ONCE_FLUSH_ASSERTION: &str = "disk: a fail-once window failed a flush";
-pub const FAILED_REQUEST_EXIT_ASSERTION: &str =
-    "disk: a node exited while a failed fail-once request was excused";
+pub const FAIL_ONCE_EXIT_ASSERTION: &str = "disk: a node exited after a fail-once request failed";
 
 #[must_use]
 pub fn fail_once_record(
@@ -521,11 +520,11 @@ pub fn fail_once_record(
 }
 
 #[must_use]
-pub fn failed_request_exit_record(node: u16, exit: &str) -> String {
+pub fn fail_once_exit_record(node: u16, inside_window: bool) -> String {
     sometimes_record(
-        FAILED_REQUEST_EXIT_ASSERTION,
-        "failed request exit",
-        &format!(r#"{{"node":{node},"exit":{}}}"#, json_string(exit)),
+        FAIL_ONCE_EXIT_ASSERTION,
+        "fail-once exit",
+        &format!(r#"{{"node":{node},"inside_window":{inside_window}}}"#),
     )
 }
 
@@ -763,14 +762,17 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_request_exit_record_is_a_passed_sometimes_naming_the_node() {
-        let record = failed_request_exit_record(1, "exit status 2");
+    fn a_fail_once_exit_record_is_a_passed_sometimes_naming_the_node() {
+        let record = fail_once_exit_record(1, true);
         assert_eq!(record.matches('\n').count(), 1);
         assert!(record.contains(r#""assert_type":"sometimes""#));
         assert!(record.contains(r#""hit":true"#));
         assert!(record.contains(r#""condition":true"#));
-        assert!(record.contains(&format!(r#""id":"{FAILED_REQUEST_EXIT_ASSERTION}""#)));
-        assert!(record.contains(r#""details":{"node":1,"exit":"exit status 2"}}}"#));
+        assert!(record.contains(&format!(
+            r#""id":"{FAIL_ONCE_EXIT_ASSERTION}","message":"{FAIL_ONCE_EXIT_ASSERTION}""#
+        )));
+        assert!(record.contains(r#""details":{"node":1,"inside_window":true}}}"#));
+        assert!(fail_once_exit_record(1, false).contains(r#""inside_window":false"#));
     }
 
     #[test]

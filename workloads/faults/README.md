@@ -665,9 +665,11 @@ duration.
 
 The supervisor writes a table's failed request as a passed Sometimes
 assertion, `disk: a fail-once window failed a plain write` or
-`disk: a fail-once window failed a flush`, and a node exit that a failed
-request excuses as `disk: a node exited while a failed fail-once request was
-excused` ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults)).
+`disk: a fail-once window failed a flush`, whatever replaced the table. A node
+that ended on its own inside a window whose table failed a request, or later
+while that failed request excuses its exit, is written as
+`disk: a node exited after a fail-once request failed`
+([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults)).
 They enter `sometimes.count` and `sometimes.set` like every other passed
 Sometimes, so the shipped strategy, which tiers states by `sometimes.count`,
 puts a state after a window that failed a request one tier above an otherwise
