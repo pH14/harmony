@@ -62,20 +62,6 @@ impl BugReport {
         }
         replace_file(&destination, &bytes)
     }
-
-    pub fn standing_bytes(&self) -> Result<Vec<u8>, Box<dyn Error>> {
-        if !self.standing.len().is_multiple_of(2) {
-            return Err("bug report standing list has an odd hex length".into());
-        }
-        self.standing
-            .as_bytes()
-            .chunks(2)
-            .map(|pair| {
-                let text = std::str::from_utf8(pair)?;
-                Ok(u8::from_str_radix(text, 16)?)
-            })
-            .collect()
-    }
 }
 
 pub fn write_bug_reports(
@@ -366,10 +352,12 @@ mod tests {
         let report = sample();
         assert_eq!(report.file_name(), "bug-1.json");
         assert_eq!(report.actions.len(), 2);
-        let bytes = report.standing_bytes().expect("hex round-trips");
         assert_eq!(
-            fault_policy::decode_windows(&bytes).expect("the window list decodes"),
-            standing_windows(WINDOWS, &[], &report.actions).unwrap(),
+            report.standing,
+            hex(&fault_policy::encode_windows(
+                &standing_windows(WINDOWS, &[], &report.actions).unwrap()
+            )
+            .unwrap()),
             "both faulting actions reach the window list"
         );
     }
@@ -400,8 +388,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            fault_policy::decode_windows(&report.standing_bytes().unwrap()).unwrap(),
-            inherited
+            report.standing,
+            hex(&fault_policy::encode_windows(&inherited).unwrap())
         );
     }
 
@@ -412,15 +400,6 @@ mod tests {
         let decoded: BugReport = serde_json::from_str(&text).expect("deserialize");
         assert_eq!(decoded, report);
         assert_eq!(decoded.observations.stop, FaultStop::Assertion { point: 1 });
-    }
-
-    #[test]
-    fn a_malformed_hex_field_is_an_error_rather_than_a_panic() {
-        let mut report = sample();
-        report.standing = "0".to_owned();
-        assert!(report.standing_bytes().is_err());
-        report.standing = "zz".to_owned();
-        assert!(report.standing_bytes().is_err());
     }
 
     #[test]
