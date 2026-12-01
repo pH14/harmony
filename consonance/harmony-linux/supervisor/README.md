@@ -638,6 +638,27 @@ window closes, then restarts after a fault. For a node without a disk, error,
 stall and fail-once windows do nothing and a corruption window only restarts
 the node.
 
+Three Sometimes assertions tell a search that a fail-once window had an effect.
+When a fail-once report names a failed request, the supervisor writes
+`disk: a fail-once window failed a plain write` or
+`disk: a fail-once window failed a flush`, by the window's class, in the step
+where it logs the report; the details give the node, the request's number, its
+operation, first sector and length. This includes a report from a power loss,
+corruption or remount, although such a report arms no excuse. A report that
+failed no request writes nothing. The third assertion,
+`disk: a node exited after a fail-once request failed`, marks a node that
+ended on its own, not by an injected kill, restart, power loss, corruption or
+event kill, after its table failed a request. The supervisor learns of the
+failure only when the table leaves, so a node that ended while the table was
+in place is written with that table's report, with `inside_window` true in the
+details. Such a record does not say whether the node ended before or after the
+failed request, because the report gives no time for the failure. A table cut by a power loss, corruption or remount carries no such
+exit. A node that ends later while a failed request excuses its exit is
+written in the poll that reaps it, with `inside_window` false. Each exit
+writes at most one record. The supervisor writes these records only when they
+pass and declares none at startup, so a run without a failed request carries
+none of them.
+
 A power loss, corruption or read-only remount runs inside the supervisor's
 poll loop and takes from about 200 ms to a few seconds of guest time, growing
 with the log. Windows

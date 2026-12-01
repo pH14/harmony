@@ -10,16 +10,20 @@ STEPS = [
     "step 4: the read finds pattern B",
     "step 5: fdatasync: ok",
 ]
+FAILED_WRITE = "disk: a fail-once window failed a plain write"
+FAILED_FLUSH = "disk: a fail-once window failed a flush"
 EXPECTED = {
     "write": {
         "failed": "the 1st plain write: WRITE ",
         "remounts": 0,
         "messages": STEPS + ["after the restart the read finds pattern A"],
+        "disk": {FAILED_WRITE},
     },
     "flush": {
         "failed": "the 1st flush: WRITE|PREFLUSH ",
         "remounts": 0,
         "messages": STEPS + ["after the restart the read finds pattern B"],
+        "disk": {FAILED_FLUSH},
     },
     "commit": {
         "failed": "the 1st flush: WRITE|FUA|META ",
@@ -31,6 +35,7 @@ EXPECTED = {
             "step 5: fdatasync: ok",
             "after the restart the read finds pattern B",
         ],
+        "disk": {FAILED_FLUSH},
     },
 }
 
@@ -75,6 +80,9 @@ def check(directory, input_name, expected):
         missing = [message for message in expected["messages"] if message not in replay["sometimes"]]
         if missing:
             problems.append(f"replay {run} is missing {missing}")
+        disk = {message for message in replay["sometimes"] if message.startswith("disk: ")}
+        if disk != expected["disk"]:
+            problems.append(f"replay {run} disk assertions {sorted(disk)}, expected {sorted(expected['disk'])}")
     if len(seen) == 2 and seen[0] != seen[1]:
         problems.append("the replays differ in the fail-once line or the messages")
     return problems

@@ -160,6 +160,7 @@ struct NodeState {
     failed_request: FailedRequestExcuse,
     closed_fail_once: bool,
     death_excused: bool,
+    exited_with_table: bool,
     published_park: Option<EventPark>,
 }
 
@@ -181,6 +182,7 @@ impl NodeState {
 
     fn disk_remounted(&mut self, leaves: &mut VecDeque<TableLeave>) {
         self.failed_request = FailedRequestExcuse::None;
+        self.exited_with_table = false;
         for leave in leaves {
             leave.void = true;
         }
@@ -191,6 +193,7 @@ impl NodeState {
 struct TableLeave {
     restarted: bool,
     void: bool,
+    exited: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +205,7 @@ pub struct ProcessSupervisor {
     event_kill_armed: Vec<EventKillWindow>,
     event_kill_fired: Vec<EventKillWindow>,
     natural_deaths: Vec<u16>,
+    failed_request_exits: Vec<u16>,
     recovery_pending: bool,
     workload_ready: bool,
     clocks: Vec<i64>,
@@ -233,6 +237,7 @@ impl ProcessSupervisor {
                     failed_request: FailedRequestExcuse::None,
                     closed_fail_once: false,
                     death_excused: false,
+                    exited_with_table: false,
                     published_park: None,
                 };
                 node_count
@@ -243,6 +248,7 @@ impl ProcessSupervisor {
             event_kill_armed: Vec::new(),
             event_kill_fired: Vec::new(),
             natural_deaths: Vec::new(),
+            failed_request_exits: Vec::new(),
             recovery_pending: false,
             workload_ready: true,
             clocks: vec![0; node_count],
@@ -279,6 +285,10 @@ impl ProcessSupervisor {
 
     pub fn take_natural_deaths(&mut self) -> Vec<u16> {
         std::mem::take(&mut self.natural_deaths)
+    }
+
+    pub fn take_failed_request_exits(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.failed_request_exits)
     }
 
     pub fn note_recovery_pending(&mut self, pending: bool) {
@@ -321,7 +331,8 @@ impl ProcessSupervisor {
         }
         for &node in deaths {
             let natural = {
-                let Some(state) = self.nodes.get_mut(usize::from(node)) else {
+                let index = usize::from(node);
+                let Some(state) = self.nodes.get_mut(index) else {
                     continue;
                 };
                 let event_kill_death = state.event_kill_death;
@@ -331,7 +342,16 @@ impl ProcessSupervisor {
                 if !state.alive {
                     continue;
                 }
-                let natural = !state.expected_down && !event_kill_death && !excused;
+                let own = !state.expected_down && !event_kill_death;
+                if own && state.failed_request != FailedRequestExcuse::None {
+                    self.failed_request_exits.push(node);
+                } else if own
+                    && self.disks[index]
+                    && matches!(self.previous.node(node).disk_mode(), DiskMode::FailOnce(_))
+                {
+                    state.exited_with_table = true;
+                }
+                let natural = own && !excused;
                 state.restart_after_fault = state.expected_down || event_kill_death || excused;
                 state.alive = false;
                 state.paused = false;
@@ -428,7 +448,11 @@ impl ProcessSupervisor {
                     }
                 }
                 if matches!(was.disk_mode(), DiskMode::FailOnce(_)) && self.disks[index] {
-                    leaves.push_back(TableLeave::default());
+                    leaves.push_back(TableLeave {
+                        exited: state.exited_with_table,
+                        ..TableLeave::default()
+                    });
+                    state.exited_with_table = false;
                 }
                 if !matches!(mode, DiskMode::FailOnce(_)) && state.exit_excuse == ExitExcuse::Window
                 {
@@ -633,7 +657,7 @@ impl ProcessSupervisor {
         }
     }
 
-    pub fn note_table_left(&mut self, node: u16, failed: bool) -> Result<(), String> {
+    pub fn note_table_left(&mut self, node: u16, failed: bool) -> Result<bool, String> {
         let index = usize::from(node);
         let leave = self
             .table_leaves
@@ -647,7 +671,7 @@ impl ProcessSupervisor {
                 FailedRequestExcuse::UntilRestart
             };
         }
-        Ok(())
+        Ok(failed && leave.exited)
     }
 
     pub fn check_table_leaves(&self) -> Result<(), String> {
@@ -666,6 +690,7 @@ impl ProcessSupervisor {
     pub fn note_disk_remounted(&mut self, node: u16) {
         if let Some(state) = self.nodes.get_mut(usize::from(node)) {
             state.failed_request = FailedRequestExcuse::None;
+            state.exited_with_table = false;
         }
     }
 
@@ -3140,5 +3165,104 @@ mod tests {
         assert_eq!(sup.clock_offset(0), 0);
         assert_eq!(sup.take_start_clock(0), 7);
         assert_eq!(sup.take_start_clock(0), 0);
+    }
+
+    const FAIL_ONCE: (u16, ProcessAction) = (0, ProcessAction::DiskFailOnce { choice: 0 });
+
+    fn event_kill(sup: &mut Supervisor) {
+        sup.note_event_kill_armed(0, 0, 0);
+        assert!(sup.note_event_kill(0, 0, 0, 1));
+    }
+
+    #[test]
+    fn an_event_kill_after_a_failed_request_is_no_fail_once_exit() {
+        for killed in [false, true] {
+            let mut sup = Supervisor::new(1);
+            sup.tick(&active(&[FAIL_ONCE]), &[]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert!(!sup.note_table_left(0, true).unwrap());
+            if killed {
+                event_kill(&mut sup);
+            }
+            sup.tick(&ActiveWindows::new(), &[0]);
+            let expected: &[u16] = if killed { &[] } else { &[0] };
+            assert_eq!(sup.take_failed_request_exits(), expected);
+        }
+    }
+
+    #[test]
+    fn an_event_kill_inside_a_fail_once_window_is_no_fail_once_exit() {
+        for killed in [false, true] {
+            let window = active(&[FAIL_ONCE]);
+            let mut sup = Supervisor::new(1);
+            sup.tick(&window, &[]);
+            if killed {
+                event_kill(&mut sup);
+            }
+            sup.tick(&window, &[0]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert_eq!(sup.note_table_left(0, true).unwrap(), !killed);
+        }
+    }
+
+    #[test]
+    fn a_power_loss_or_corruption_inside_the_window_forgets_an_earlier_exit() {
+        for cut in [
+            ProcessAction::PowerLoss { choice: 0 },
+            ProcessAction::DiskCorrupt { choice: 0 },
+        ] {
+            let window = active(&[FAIL_ONCE]);
+            let mut sup = Supervisor::new(1);
+            sup.tick(&window, &[]);
+            sup.tick(&window, &[0]);
+            assert!(sup.nodes[0].exited_with_table);
+            sup.tick(&active(&[FAIL_ONCE, (0, cut)]), &[]);
+            assert!(!sup.nodes[0].exited_with_table);
+            sup.tick(&window, &[]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert!(!sup.note_table_left(0, true).unwrap());
+            sup.check_table_leaves().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_read_only_remount_forgets_an_exit_inside_the_window() {
+        let window = active(&[FAIL_ONCE]);
+        let mut sup = Supervisor::new(1);
+        sup.tick(&window, &[]);
+        sup.tick(&window, &[0]);
+        assert!(sup.nodes[0].exited_with_table);
+        sup.note_disk_remounted(0);
+        assert!(!sup.nodes[0].exited_with_table);
+        sup.tick(&ActiveWindows::new(), &[]);
+        assert!(!sup.note_table_left(0, true).unwrap());
+    }
+
+    #[test]
+    fn a_fail_once_reload_gives_an_exit_to_the_table_in_place_when_it_came() {
+        let first = active(&[FAIL_ONCE]);
+        let second = active(&[(0, ProcessAction::DiskFailOnce { choice: 1 << 60 })]);
+        for first_failed in [false, true] {
+            let mut sup = Supervisor::new(1);
+            sup.tick(&first, &[]);
+            sup.tick(&first, &[0]);
+            sup.tick(&second, &[]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert_eq!(sup.note_table_left(0, first_failed).unwrap(), first_failed);
+            assert!(!sup.note_table_left(0, true).unwrap());
+            sup.check_table_leaves().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_node_without_a_disk_never_counts_an_exit_inside_a_fail_once_window() {
+        let window = active(&[FAIL_ONCE]);
+        let mut sup = Supervisor::new(1).with_disks(std::iter::empty());
+        sup.tick(&window, &[]);
+        sup.tick(&window, &[0]);
+        assert!(!sup.nodes[0].exited_with_table);
+        sup.tick(&ActiveWindows::new(), &[]);
+        sup.check_table_leaves().unwrap();
+        assert!(sup.take_failed_request_exits().is_empty());
     }
 }

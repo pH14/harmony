@@ -663,6 +663,22 @@ disk's write log. The draw offers the nodes with a disk, the
 vocabulary names the kind `disk_fail_once`, and one window lasts the action's
 duration.
 
+The supervisor writes a table's failed request as a passed Sometimes
+assertion, `disk: a fail-once window failed a plain write` or
+`disk: a fail-once window failed a flush`, whatever replaced the table. A node
+that ended on its own inside a window whose table failed a request, or later
+while that failed request excuses its exit, is written as
+`disk: a node exited after a fail-once request failed`; for an exit inside the
+window the record does not say whether the exit came before or after the
+failed request
+([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults)).
+They enter `sometimes.count` and `sometimes.set` like every other passed
+Sometimes, so the shipped strategy, which tiers states by `sometimes.count`,
+puts a state after a window that failed a request at least one tier above an
+otherwise equal state after a window that failed nothing. They are written
+only when they pass, so a run without them reports nothing under
+`never_satisfied`.
+
 [`tests/disk-fail-once`](tests/disk-fail-once) runs the fault with one node, a
 16 MiB disk and no database. Its node program writes pattern A to a page of a
 file on the disk and calls `fsync`, waits for a hook, writes pattern B over
@@ -686,7 +702,8 @@ waits on no new transaction and succeeds, and the filesystem stays writable,
 because ext4 sees the abort only at its next journal handle. The timestamp
 update the supervisor makes on the disk's root at the close starts that
 handle, the filesystem goes read-only, and the supervisor restarts the node on
-the remounted disk.
+the remounted disk. Each input also expects the supervisor's Sometimes
+record for the class it failed.
 
 `run.sh HARMONY KERNEL INITRAMFS OUT` builds the image with podman from local
 base images for the host's architecture, replays each input twice with
