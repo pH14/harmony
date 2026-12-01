@@ -66,10 +66,6 @@ impl LiveSink {
     pub fn capacity(&self) -> usize {
         self.ring.lock().unwrap_or_else(|e| e.into_inner()).capacity
     }
-
-    pub fn pending_dropped(&self) -> u64 {
-        self.ring.lock().unwrap_or_else(|e| e.into_inner()).dropped
-    }
 }
 
 impl Observer for LiveSink {
@@ -111,7 +107,6 @@ mod tests {
             sink.emit(&ev(i));
         }
         assert_eq!(sink.len(), 4, "queue is capped at capacity");
-        assert_eq!(sink.pending_dropped(), 96);
 
         let drained = sink.drain();
         assert_eq!(drained.len(), 5);
@@ -120,7 +115,6 @@ mod tests {
         assert_eq!(last.seq, 99);
         assert_eq!(last.vns, 99);
 
-        assert_eq!(sink.pending_dropped(), 0);
         assert!(sink.drain().is_empty());
     }
 

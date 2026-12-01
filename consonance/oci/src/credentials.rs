@@ -54,11 +54,6 @@ impl ProcessCredentials {
         gid: 0,
         additional_gids: Vec::new(),
     };
-
-    #[must_use]
-    pub fn supplementary_gids(&self) -> &[u32] {
-        &self.additional_gids
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -499,14 +494,7 @@ mod tests {
     fn explicit_group_suppresses_supplementary_groups() {
         let dir = rootfs();
         let got = resolve(Some("worker:shared"), dir.path()).unwrap();
-        assert!(got.supplementary_gids().is_empty());
-    }
-
-    #[test]
-    fn supplementary_gids_accessor_exposes_resolved_memberships() {
-        let dir = rootfs();
-        let got = resolve(Some("worker"), dir.path()).unwrap();
-        assert_eq!(got.supplementary_gids(), &[99]);
+        assert!(got.additional_gids.is_empty());
     }
 
     #[test]
@@ -580,7 +568,7 @@ mod tests {
         let got = resolve(Some("worker"), dir.path()).unwrap();
         assert_eq!(got.uid, 42);
         assert_eq!(got.gid, 84);
-        assert!(got.supplementary_gids().is_empty());
+        assert!(got.additional_gids.is_empty());
     }
 
     #[test]
@@ -725,10 +713,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            resolve(Some("worker"), dir.path())
-                .unwrap()
-                .supplementary_gids(),
-            &[99]
+            resolve(Some("worker"), dir.path()).unwrap().additional_gids,
+            [99]
         );
     }
 
