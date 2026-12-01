@@ -8,7 +8,8 @@ argument; the model never reads a clock or depends on an architecture backend.
 
 The model exposes frame-relative MMIO reads and writes, register files for the
 implemented INTIDs, Group-1 arbitration, pending-to-active acceptance, EOI,
-priority masking, and the virtual timer's compare value. Arbitration selects
+priority masking, and writes to the virtual timer's control and compare
+registers, from which it derives the next timer deadline. Arbitration selects
 the highest-priority deliverable interrupt and breaks ties by lowest INTID.
 Timer deadlines are converted between counter ticks and V-time with integer
 arithmetic.
