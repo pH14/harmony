@@ -52,10 +52,6 @@ impl<W: Write> NdjsonRecorder<W> {
         self.first_error.as_ref()
     }
 
-    pub fn take_error(&mut self) -> Option<io::Error> {
-        self.first_error.take()
-    }
-
     pub fn into_inner(self) -> W {
         self.writer
     }
@@ -144,8 +140,6 @@ mod tests {
         rec.emit(&sample(0));
         rec.emit(&sample(1));
         assert!(rec.error().is_some());
-        assert!(rec.take_error().is_some());
-        assert!(rec.error().is_none());
     }
 
     struct FailsOnceAfterPartialWrite {
@@ -175,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn taking_a_write_error_does_not_resume_a_partial_record() {
+    fn write_error_does_not_resume_a_partial_record() {
         let writer = FailsOnceAfterPartialWrite {
             bytes: Vec::new(),
             writes: 0,
@@ -184,7 +178,7 @@ mod tests {
         rec.emit(&sample(0));
         let incomplete = rec.writer.bytes.clone();
         assert_eq!(incomplete.len(), 5);
-        assert!(rec.take_error().is_some());
+        assert!(rec.error().is_some());
         rec.emit(&sample(1));
         assert_eq!(rec.writer.bytes, incomplete);
         assert!(rec.flush().is_err());
@@ -221,7 +215,7 @@ mod tests {
         rec.emit(&sample(0));
         let written = rec.writer.bytes.clone();
         assert!(rec.flush().is_err());
-        assert!(rec.take_error().is_some());
+        assert!(rec.error().is_some());
         rec.emit(&sample(1));
         assert_eq!(rec.writer.bytes, written);
         assert!(rec.flush().is_err());

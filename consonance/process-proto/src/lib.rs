@@ -110,7 +110,6 @@ impl DiskFailure {
     pub const FLUSH_BIT: u64 = 1 << 63;
     pub const EXPONENT_SHIFT: u32 = 60;
     pub const EXPONENT_MASK: u64 = 0b111;
-    pub const MAX_SKIP: u64 = 254;
 
     #[must_use]
     pub fn from_choice(choice: u64) -> Self {
@@ -757,10 +756,7 @@ mod tests {
         let flush = DiskFailure::from_choice(DiskFailure::FLUSH_BIT);
         assert_eq!(flush.class, DiskRequestClass::Flush);
         assert_eq!(flush.skip, 0);
-        assert_eq!(
-            DiskFailure::from_choice(u64::MAX).skip,
-            DiskFailure::MAX_SKIP
-        );
+        assert_eq!(DiskFailure::from_choice(u64::MAX).skip, 254);
         assert_eq!(
             DiskFailure::from_choice(u64::MAX).class,
             DiskRequestClass::Flush
