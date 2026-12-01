@@ -447,6 +447,8 @@ mod tests {
             let line = format!("{key}={}", side.rom_sha256());
             assert!(pins.lines().any(|pin| pin == line), "{line}");
         }
+        let ids: std::collections::BTreeSet<_> = Side::ALL.into_iter().map(Side::id).collect();
+        assert_eq!(ids.len(), Side::ALL.len());
         assert_eq!(Side::from_rom(&[0]), None);
     }
 }
