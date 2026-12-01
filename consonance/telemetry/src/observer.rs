@@ -20,7 +20,6 @@ impl Observer for NullObserver {
 pub struct NdjsonRecorder<W: Write> {
     writer: W,
     first_error: Option<io::Error>,
-    failed: bool,
 }
 
 impl<W: Write> NdjsonRecorder<W> {
@@ -28,12 +27,11 @@ impl<W: Write> NdjsonRecorder<W> {
         NdjsonRecorder {
             writer,
             first_error: None,
-            failed: false,
         }
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
-        if self.failed {
+        if self.first_error.is_some() {
             return Err(io::Error::other(
                 "recorder is incomplete after a write failure",
             ));
@@ -41,7 +39,6 @@ impl<W: Write> NdjsonRecorder<W> {
         match self.writer.flush() {
             Ok(()) => Ok(()),
             Err(error) => {
-                self.failed = true;
                 self.first_error = Some(io::Error::new(error.kind(), error.to_string()));
                 Err(error)
             }
@@ -65,11 +62,10 @@ impl<W: Write> NdjsonRecorder<W> {
 
 impl<W: Write> Observer for NdjsonRecorder<W> {
     fn emit(&mut self, ev: &Event) {
-        if self.failed {
+        if self.first_error.is_some() {
             return;
         }
         if let Err(e) = self.write_line(ev) {
-            self.failed = true;
             self.first_error = Some(e);
         }
     }
