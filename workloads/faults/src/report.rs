@@ -280,6 +280,19 @@ mod tests {
     };
     const TICKS: NonZeroU16 = NonZeroU16::new(50).unwrap();
 
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(text.len().is_multiple_of(2), "odd hex length");
+        assert!(
+            text.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "not lowercase hex"
+        );
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
     fn sample() -> BugReport {
         let observations = FaultObservations {
             hooks_finished: 2,
@@ -353,11 +366,9 @@ mod tests {
         assert_eq!(report.file_name(), "bug-1.json");
         assert_eq!(report.actions.len(), 2);
         assert_eq!(
-            report.standing,
-            hex(&fault_policy::encode_windows(
-                &standing_windows(WINDOWS, &[], &report.actions).unwrap()
-            )
-            .unwrap()),
+            fault_policy::decode_windows(&unhex(&report.standing))
+                .expect("the window list decodes"),
+            standing_windows(WINDOWS, &[], &report.actions).unwrap(),
             "both faulting actions reach the window list"
         );
     }
@@ -388,8 +399,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            report.standing,
-            hex(&fault_policy::encode_windows(&inherited).unwrap())
+            fault_policy::decode_windows(&unhex(&report.standing)).unwrap(),
+            inherited
         );
     }
 
