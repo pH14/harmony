@@ -160,6 +160,7 @@ struct NodeState {
     failed_request: FailedRequestExcuse,
     closed_fail_once: bool,
     death_excused: bool,
+    death_failed_request: bool,
     published_park: Option<EventPark>,
 }
 
@@ -233,6 +234,7 @@ impl ProcessSupervisor {
                     failed_request: FailedRequestExcuse::None,
                     closed_fail_once: false,
                     death_excused: false,
+                    death_failed_request: false,
                     published_park: None,
                 };
                 node_count
@@ -318,6 +320,7 @@ impl ProcessSupervisor {
         self.counters.ticks += 1;
         for state in &mut self.nodes {
             state.death_excused = false;
+            state.death_failed_request = false;
         }
         for &node in deaths {
             let natural = {
@@ -328,6 +331,7 @@ impl ProcessSupervisor {
                 state.event_kill_death = false;
                 let excused = state.excused();
                 state.death_excused = excused;
+                state.death_failed_request = state.failed_request != FailedRequestExcuse::None;
                 if !state.alive {
                     continue;
                 }
@@ -848,6 +852,13 @@ impl ProcessSupervisor {
         self.nodes
             .get(usize::from(node))
             .is_some_and(|state| state.death_excused || state.excused())
+    }
+
+    #[must_use]
+    pub fn exit_excused_by_failed_request(&self, node: u16) -> bool {
+        self.nodes.get(usize::from(node)).is_some_and(|state| {
+            state.death_failed_request || state.failed_request != FailedRequestExcuse::None
+        })
     }
 
     #[must_use]

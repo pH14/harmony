@@ -10,16 +10,18 @@ STEPS = [
     "step 4: the read finds pattern B",
     "step 5: fdatasync: ok",
 ]
+FAILED_WRITE = "disk: a fail-once window failed a plain write"
+FAILED_FLUSH = "disk: a fail-once window failed a flush"
 EXPECTED = {
     "write": {
         "failed": "the 1st plain write: WRITE ",
         "remounts": 0,
-        "messages": STEPS + ["after the restart the read finds pattern A"],
+        "messages": STEPS + ["after the restart the read finds pattern A", FAILED_WRITE],
     },
     "flush": {
         "failed": "the 1st flush: WRITE|PREFLUSH ",
         "remounts": 0,
-        "messages": STEPS + ["after the restart the read finds pattern B"],
+        "messages": STEPS + ["after the restart the read finds pattern B", FAILED_FLUSH],
     },
     "commit": {
         "failed": "the 1st flush: WRITE|FUA|META ",
@@ -30,6 +32,7 @@ EXPECTED = {
             "step 4: the read finds pattern B",
             "step 5: fdatasync: ok",
             "after the restart the read finds pattern B",
+            FAILED_FLUSH,
         ],
     },
 }

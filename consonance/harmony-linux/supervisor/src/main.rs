@@ -1520,14 +1520,35 @@ mod runtime {
         deaths: &[(u16, Option<ExitStatus>)],
         recovery_pending: bool,
         tick: u64,
-        output: &mut File,
+        output: &mut impl Write,
     ) -> Result<(), String> {
         for (node, exit) in node_exit_violations(supervisor, deaths, recovery_pending) {
             log(tick, &format!("node {node} ended on its own: {exit}"));
             process::write_record(output, &process::node_exit_record(Some((node, &exit))))
                 .map_err(|error| format!("node exit record: {error}"))?;
         }
+        for (node, exit) in failed_request_exits(supervisor, deaths) {
+            log(
+                tick,
+                &format!("node {node} exited while a failed fail-once request was excused: {exit}"),
+            );
+            process::write_record(output, &process::failed_request_exit_record(node, &exit))
+                .map_err(|error| format!("failed request exit record: {error}"))?;
+        }
         Ok(())
+    }
+
+    fn failed_request_exits(
+        supervisor: &Supervisor,
+        deaths: &[(u16, Option<ExitStatus>)],
+    ) -> Vec<(u16, String)> {
+        deaths
+            .iter()
+            .filter(|(node, _)| supervisor.exit_excused_by_failed_request(*node))
+            .filter_map(|(node, status)| {
+                Some((*node, status.as_ref().and_then(process::unexpected_exit)?))
+            })
+            .collect()
     }
 
     fn write_parked_outcomes(
@@ -1646,18 +1667,32 @@ mod runtime {
         runtime: &mut HookRuntime,
         tick: u64,
     ) -> Result<(), String> {
-        note_fail_once_reports(supervisor, runtime.disks.take_fail_once_reports(), tick)
+        note_fail_once_reports(
+            supervisor,
+            runtime.disks.take_fail_once_reports(),
+            tick,
+            &mut runtime.assertion_output,
+        )
     }
 
     fn note_fail_once_reports(
         supervisor: &mut Supervisor,
         reports: Vec<FailOnceReport>,
         tick: u64,
+        output: &mut impl Write,
     ) -> Result<(), String> {
         for report in reports {
             log(tick, &report.describe());
-            if !report.unmounted {
-                supervisor.note_table_left(report.node, report.failed())?;
+            if report.unmounted {
+                continue;
+            }
+            supervisor.note_table_left(report.node, report.failed())?;
+            if let Some(request) = &report.status.failed {
+                process::write_record(
+                    output,
+                    &process::fail_once_record(report.node, report.failure.class, request),
+                )
+                .map_err(|error| format!("fail-once record: {error}"))?;
             }
         }
         Ok(())
@@ -2287,9 +2322,13 @@ mod runtime {
     mod tests {
         use super::{
             Action, EventChannel, EventCommand, FailOnceReport, ParkedOutcome, Supervisor, events,
-            inherit_event_fd, node_exit_violations, note_fail_once_reports, retire_node_child,
+            inherit_event_fd, node_exit_violations, note_fail_once_reports, report_node_exits,
+            retire_node_child,
         };
         use harmony_supervisor::disk::FailOnceStatus;
+        use harmony_supervisor::process::{
+            FAIL_ONCE_FLUSH_ASSERTION, FAIL_ONCE_WRITE_ASSERTION, FAILED_REQUEST_EXIT_ASSERTION,
+        };
         use harmony_supervisor::reconcile::ActiveWindows;
         use harmony_supervisor::recovery::RecoveryReadiness;
         use process_proto::ProcessAction;
@@ -2390,30 +2429,54 @@ mod runtime {
             }
         }
 
-        #[test]
-        fn a_report_from_a_cut_arms_no_excuse_and_takes_no_table_leave() {
-            let report = |line: &str, unmounted| FailOnceReport {
+        fn fail_once_report(choice: u64, line: &str, unmounted: bool) -> FailOnceReport {
+            FailOnceReport {
                 node: 0,
-                failure: process_proto::DiskFailure::from_choice(0),
+                failure: process_proto::DiskFailure::from_choice(choice),
                 status: FailOnceStatus::parse(line).unwrap(),
                 unmounted,
-            };
+            }
+        }
+
+        fn records(output: &[u8]) -> Vec<&str> {
+            std::str::from_utf8(output).unwrap().lines().collect()
+        }
+
+        #[test]
+        fn a_report_from_a_cut_arms_no_excuse_and_takes_no_table_leave() {
+            let report = |line: &str, unmounted| fail_once_report(0, line, unmounted);
             let mut supervisor = Supervisor::new(1);
             let mut window = ActiveWindows::new();
             window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
             supervisor.tick(&window, &[]);
+            let mut output = Vec::new();
             note_fail_once_reports(
                 &mut supervisor,
                 vec![report("12 3 5 WRITE 2048 8", true)],
                 1,
+                &mut output,
             )
             .unwrap();
+            assert!(output.is_empty());
             supervisor.check_table_leaves().unwrap();
             supervisor.tick(&ActiveWindows::new(), &[]);
-            note_fail_once_reports(&mut supervisor, vec![report("4 1 0", false)], 2).unwrap();
+            note_fail_once_reports(
+                &mut supervisor,
+                vec![report("4 1 0", false)],
+                2,
+                &mut output,
+            )
+            .unwrap();
+            assert!(output.is_empty());
             supervisor.check_table_leaves().unwrap();
             assert!(
-                note_fail_once_reports(&mut supervisor, vec![report("4 1 0", false)], 3).is_err()
+                note_fail_once_reports(
+                    &mut supervisor,
+                    vec![report("4 1 0", false)],
+                    3,
+                    &mut output
+                )
+                .is_err()
             );
             supervisor.tick(&ActiveWindows::new(), &[]);
             supervisor.tick(&ActiveWindows::new(), &[0]);
@@ -2422,6 +2485,89 @@ mod runtime {
                 node_exit_violations(&mut supervisor, &exits, false),
                 [(0, "exit status 1".to_owned())]
             );
+        }
+
+        #[test]
+        fn a_report_that_failed_a_request_writes_one_record_named_by_its_class() {
+            for (choice, line, id) in [
+                (0, "12 3 3 WRITE 2048 8", FAIL_ONCE_WRITE_ASSERTION),
+                (
+                    process_proto::DiskFailure::FLUSH_BIT,
+                    "9 1 9 WRITE|PREFLUSH 0 0",
+                    FAIL_ONCE_FLUSH_ASSERTION,
+                ),
+            ] {
+                let mut supervisor = Supervisor::new(1);
+                let mut window = ActiveWindows::new();
+                window.insert(0, &ProcessAction::DiskFailOnce { choice }, 0);
+                supervisor.tick(&window, &[]);
+                supervisor.tick(&ActiveWindows::new(), &[]);
+                let mut output = Vec::new();
+                note_fail_once_reports(
+                    &mut supervisor,
+                    vec![fail_once_report(choice, line, false)],
+                    2,
+                    &mut output,
+                )
+                .unwrap();
+                let written = records(&output);
+                assert_eq!(written.len(), 1);
+                assert!(written[0].contains(&format!(r#""id":"{id}""#)));
+                assert!(written[0].contains(r#""assert_type":"sometimes""#));
+            }
+        }
+
+        #[test]
+        fn an_exit_excused_by_a_failed_request_writes_one_record() {
+            let exits = [(0, Some(ExitStatus::from_raw(2 << 8)))];
+            for failed in [false, true] {
+                let mut supervisor = Supervisor::new(1);
+                let mut window = ActiveWindows::new();
+                window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
+                supervisor.tick(&window, &[]);
+                supervisor.tick(&ActiveWindows::new(), &[]);
+                supervisor.note_table_left(0, failed).unwrap();
+                supervisor.tick(&ActiveWindows::new(), &[]);
+                supervisor.tick(&ActiveWindows::new(), &[0]);
+                let mut output = Vec::new();
+                report_node_exits(&mut supervisor, &exits, false, 4, &mut output).unwrap();
+                let written = records(&output);
+                assert_eq!(written.len(), 1);
+                if failed {
+                    assert!(
+                        written[0].contains(&format!(r#""id":"{FAILED_REQUEST_EXIT_ASSERTION}""#))
+                    );
+                    assert!(written[0].contains(r#""details":{"node":0,"exit":"exit status 2"}"#));
+                } else {
+                    assert!(!written[0].contains(FAILED_REQUEST_EXIT_ASSERTION));
+                    assert!(written[0].contains(r#""assert_type":"always""#));
+                }
+            }
+        }
+
+        #[test]
+        fn an_exit_inside_the_window_or_by_an_injected_kill_writes_no_failed_request_record() {
+            let exits = [(0, Some(ExitStatus::from_raw(2 << 8)))];
+            let mut window = ActiveWindows::new();
+            window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
+            let mut inside = Supervisor::new(1);
+            inside.tick(&window, &[]);
+            inside.tick(&window, &[0]);
+            let mut output = Vec::new();
+            report_node_exits(&mut inside, &exits, false, 2, &mut output).unwrap();
+            assert!(output.is_empty());
+
+            let mut killed = Supervisor::new(1);
+            killed.tick(&window, &[]);
+            killed.tick(&ActiveWindows::new(), &[]);
+            killed.note_table_left(0, true).unwrap();
+            let mut kill = ActiveWindows::new();
+            kill.insert(0, &ProcessAction::Kill, 0);
+            assert_eq!(killed.tick(&kill, &[]), [Action::Kill(0)]);
+            killed.tick(&kill, &[0]);
+            let sigkill = [(0, Some(ExitStatus::from_raw(libc::SIGKILL)))];
+            report_node_exits(&mut killed, &sigkill, false, 4, &mut output).unwrap();
+            assert!(output.is_empty());
         }
 
         #[test]
