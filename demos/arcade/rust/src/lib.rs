@@ -231,7 +231,6 @@ pub struct Explorer {
     won: bool,
     snapshot_bytes: usize,
     max_snapshot_bytes: usize,
-    retired_snapshots: u32,
     prefix: Vec<Action>,
     pending: VecDeque<Job>,
     points: Vec<Point>,
@@ -269,10 +268,6 @@ impl Explorer {
         let prefix: Vec<Action> = serde_json::from_str(history).map_err(js_error)?;
         validate_actions(&prefix).map_err(js_error)?;
         Self::root(seed, prefix, false)
-    }
-
-    pub fn state_count(&self) -> usize {
-        self.snapshots.len()
     }
 
     pub fn snapshot_bytes(&self) -> usize {
@@ -317,7 +312,6 @@ impl Explorer {
             won,
             snapshot_bytes,
             max_snapshot_bytes: 128 * 1024 * 1024,
-            retired_snapshots: 0,
             prefix,
             pending: VecDeque::new(),
             points: Vec::new(),
@@ -335,24 +329,17 @@ impl Explorer {
         self.max_snapshot_bytes = (bytes as usize).max(MIN_SNAPSHOT_BUDGET);
     }
 
-    pub fn retired_snapshots(&self) -> u32 {
-        self.retired_snapshots
-    }
-
     fn release_retired_snapshots(&mut self) {
         let active = &self.archive.active;
         let mut freed = 0;
-        let mut released = 0;
         self.snapshots.retain(|&id, bytes| {
             let keep = id == 0 || active.get(id).copied().unwrap_or(false);
             if !keep {
                 freed += bytes.len();
-                released += 1;
             }
             keep
         });
         self.snapshot_bytes -= freed;
-        self.retired_snapshots += released;
     }
 
     fn enforce_snapshot_budget(&mut self) {
