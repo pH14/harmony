@@ -2564,6 +2564,37 @@ mod runtime {
         }
 
         #[test]
+        fn an_exit_reaped_in_the_closing_tick_counts_and_one_in_the_opening_tick_does_not() {
+            let mut window = ActiveWindows::new();
+            window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
+            let none = ActiveWindows::new();
+            for (ticks, expected) in [
+                ([(&window, false), (&none, true)], 1),
+                ([(&window, true), (&none, false)], 0),
+            ] {
+                let mut supervisor = Supervisor::new(1);
+                let mut output = Vec::new();
+                for (active, dies) in ticks {
+                    let deaths: &[u16] = if dies { &[0] } else { &[] };
+                    supervisor.tick(active, deaths);
+                    report_failed_request_exits(&mut supervisor, 1, &mut output).unwrap();
+                }
+                note_fail_once_reports(
+                    &mut supervisor,
+                    vec![fail_once_report(0, "12 3 3 WRITE 2048 8", false)],
+                    2,
+                    &mut output,
+                )
+                .unwrap();
+                let exits = exit_records(&output);
+                assert_eq!(exits.len(), expected);
+                if expected == 1 {
+                    assert!(exits[0].contains(r#""inside_window":true"#));
+                }
+            }
+        }
+
+        #[test]
         fn an_exit_excused_by_a_failed_request_after_the_close_writes_one_exit_record() {
             let exits = [(0, Some(ExitStatus::from_raw(2 << 8)))];
             for failed in [false, true] {
@@ -2589,23 +2620,6 @@ mod runtime {
                     assert_eq!(violations, [(0, "exit status 2".to_owned())]);
                 }
             }
-        }
-
-        #[test]
-        fn an_injected_kill_after_a_failed_request_writes_no_exit_record() {
-            let mut window = ActiveWindows::new();
-            window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
-            let mut killed = Supervisor::new(1);
-            killed.tick(&window, &[]);
-            killed.tick(&ActiveWindows::new(), &[]);
-            killed.note_table_left(0, true).unwrap();
-            let mut kill = ActiveWindows::new();
-            kill.insert(0, &ProcessAction::Kill, 0);
-            assert_eq!(killed.tick(&kill, &[]), [Action::Kill(0)]);
-            killed.tick(&kill, &[0]);
-            let mut output = Vec::new();
-            report_failed_request_exits(&mut killed, 4, &mut output).unwrap();
-            assert!(output.is_empty());
         }
 
         #[test]

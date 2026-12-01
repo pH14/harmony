@@ -3166,4 +3166,103 @@ mod tests {
         assert_eq!(sup.take_start_clock(0), 7);
         assert_eq!(sup.take_start_clock(0), 0);
     }
+
+    const FAIL_ONCE: (u16, ProcessAction) = (0, ProcessAction::DiskFailOnce { choice: 0 });
+
+    fn event_kill(sup: &mut Supervisor) {
+        sup.note_event_kill_armed(0, 0, 0);
+        assert!(sup.note_event_kill(0, 0, 0, 1));
+    }
+
+    #[test]
+    fn an_event_kill_after_a_failed_request_is_no_fail_once_exit() {
+        for killed in [false, true] {
+            let mut sup = Supervisor::new(1);
+            sup.tick(&active(&[FAIL_ONCE]), &[]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert!(!sup.note_table_left(0, true).unwrap());
+            if killed {
+                event_kill(&mut sup);
+            }
+            sup.tick(&ActiveWindows::new(), &[0]);
+            let expected: &[u16] = if killed { &[] } else { &[0] };
+            assert_eq!(sup.take_failed_request_exits(), expected);
+        }
+    }
+
+    #[test]
+    fn an_event_kill_inside_a_fail_once_window_is_no_fail_once_exit() {
+        for killed in [false, true] {
+            let window = active(&[FAIL_ONCE]);
+            let mut sup = Supervisor::new(1);
+            sup.tick(&window, &[]);
+            if killed {
+                event_kill(&mut sup);
+            }
+            sup.tick(&window, &[0]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert_eq!(sup.note_table_left(0, true).unwrap(), !killed);
+        }
+    }
+
+    #[test]
+    fn a_power_loss_or_corruption_inside_the_window_forgets_an_earlier_exit() {
+        for cut in [
+            ProcessAction::PowerLoss { choice: 0 },
+            ProcessAction::DiskCorrupt { choice: 0 },
+        ] {
+            let window = active(&[FAIL_ONCE]);
+            let mut sup = Supervisor::new(1);
+            sup.tick(&window, &[]);
+            sup.tick(&window, &[0]);
+            assert!(sup.nodes[0].exited_with_table);
+            sup.tick(&active(&[FAIL_ONCE, (0, cut)]), &[]);
+            assert!(!sup.nodes[0].exited_with_table);
+            sup.tick(&window, &[]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert!(!sup.note_table_left(0, true).unwrap());
+            sup.check_table_leaves().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_read_only_remount_forgets_an_exit_inside_the_window() {
+        let window = active(&[FAIL_ONCE]);
+        let mut sup = Supervisor::new(1);
+        sup.tick(&window, &[]);
+        sup.tick(&window, &[0]);
+        assert!(sup.nodes[0].exited_with_table);
+        sup.note_disk_remounted(0);
+        assert!(!sup.nodes[0].exited_with_table);
+        sup.tick(&ActiveWindows::new(), &[]);
+        assert!(!sup.note_table_left(0, true).unwrap());
+    }
+
+    #[test]
+    fn a_fail_once_reload_gives_an_exit_to_the_table_in_place_when_it_came() {
+        let first = active(&[FAIL_ONCE]);
+        let second = active(&[(0, ProcessAction::DiskFailOnce { choice: 1 << 60 })]);
+        for first_failed in [false, true] {
+            let mut sup = Supervisor::new(1);
+            sup.tick(&first, &[]);
+            sup.tick(&first, &[0]);
+            sup.tick(&second, &[]);
+            sup.tick(&ActiveWindows::new(), &[]);
+            assert_eq!(sup.note_table_left(0, first_failed).unwrap(), first_failed);
+            assert!(!sup.note_table_left(0, true).unwrap());
+            sup.check_table_leaves().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_node_without_a_disk_never_counts_an_exit_inside_a_fail_once_window() {
+        let window = active(&[FAIL_ONCE]);
+        let mut sup = Supervisor::new(1).with_disks(std::iter::empty());
+        sup.tick(&window, &[]);
+        sup.tick(&window, &[0]);
+        assert!(!sup.nodes[0].exited_with_table);
+        sup.tick(&ActiveWindows::new(), &[]);
+        sup.check_table_leaves().unwrap();
+        assert!(sup.take_failed_request_exits().is_empty());
+    }
 }

@@ -668,13 +668,16 @@ assertion, `disk: a fail-once window failed a plain write` or
 `disk: a fail-once window failed a flush`, whatever replaced the table. A node
 that ended on its own inside a window whose table failed a request, or later
 while that failed request excuses its exit, is written as
-`disk: a node exited after a fail-once request failed`
+`disk: a node exited after a fail-once request failed`; for an exit inside the
+window the record does not say whether the exit came before or after the
+failed request
 ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults)).
 They enter `sometimes.count` and `sometimes.set` like every other passed
 Sometimes, so the shipped strategy, which tiers states by `sometimes.count`,
-puts a state after a window that failed a request one tier above an otherwise
-equal state after a window that failed nothing. They are written only when they pass, so a run
-without them reports nothing under `never_satisfied`.
+puts a state after a window that failed a request at least one tier above an
+otherwise equal state after a window that failed nothing. They are written
+only when they pass, so a run without them reports nothing under
+`never_satisfied`.
 
 [`tests/disk-fail-once`](tests/disk-fail-once) runs the fault with one node, a
 16 MiB disk and no database. Its node program writes pattern A to a page of a

@@ -651,7 +651,8 @@ ended on its own, not by an injected kill, restart, power loss, corruption or
 event kill, after its table failed a request. The supervisor learns of the
 failure only when the table leaves, so a node that ended while the table was
 in place is written with that table's report, with `inside_window` true in the
-details. A table cut by a power loss, corruption or remount carries no such
+details. Such a record does not say whether the node ended before or after the
+failed request, because the report gives no time for the failure. A table cut by a power loss, corruption or remount carries no such
 exit. A node that ends later while a failed request excuses its exit is
 written in the poll that reaps it, with `inside_window` false. Each exit
 writes at most one record. The supervisor writes these records only when they
