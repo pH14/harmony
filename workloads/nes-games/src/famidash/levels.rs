@@ -262,11 +262,6 @@ impl Side {
             .find(|side| side.rom_sha256() == sha256)
     }
 
-    #[must_use]
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|side| side.id() == id)
-    }
-
     fn names(self) -> &'static [&'static str] {
         match self {
             Self::Main => &MAIN_NAMES,
@@ -451,7 +446,6 @@ mod tests {
         ] {
             let line = format!("{key}={}", side.rom_sha256());
             assert!(pins.lines().any(|pin| pin == line), "{line}");
-            assert_eq!(Side::from_id(side.id()), Some(side));
         }
         assert_eq!(Side::from_rom(&[0]), None);
     }
