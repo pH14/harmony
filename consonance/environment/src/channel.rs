@@ -216,7 +216,7 @@ pub enum ServiceResponse {
     External,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Effect {
     WriteMemory { gpa: u64, bytes: Vec<u8> },
     XorMemory { gpa: u64, bytes: Vec<u8> },
@@ -2285,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn effects_and_schedule_round_trip_all_variants() {
+    fn effects_round_trip_all_variants() {
         let effects = [
             Effect::write_memory(0x1000, vec![1, 2]).unwrap(),
             Effect::xor_memory(0x2000, vec![3, 4]).unwrap(),
