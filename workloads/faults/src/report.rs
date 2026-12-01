@@ -62,20 +62,6 @@ impl BugReport {
         }
         replace_file(&destination, &bytes)
     }
-
-    pub fn standing_bytes(&self) -> Result<Vec<u8>, Box<dyn Error>> {
-        if !self.standing.len().is_multiple_of(2) {
-            return Err("bug report standing list has an odd hex length".into());
-        }
-        self.standing
-            .as_bytes()
-            .chunks(2)
-            .map(|pair| {
-                let text = std::str::from_utf8(pair)?;
-                Ok(u8::from_str_radix(text, 16)?)
-            })
-            .collect()
-    }
 }
 
 pub fn write_bug_reports(
@@ -294,6 +280,19 @@ mod tests {
     };
     const TICKS: NonZeroU16 = NonZeroU16::new(50).unwrap();
 
+    fn unhex(text: &str) -> Vec<u8> {
+        assert!(text.len().is_multiple_of(2), "odd hex length");
+        assert!(
+            text.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "not lowercase hex"
+        );
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
     fn sample() -> BugReport {
         let observations = FaultObservations {
             hooks_finished: 2,
@@ -366,9 +365,9 @@ mod tests {
         let report = sample();
         assert_eq!(report.file_name(), "bug-1.json");
         assert_eq!(report.actions.len(), 2);
-        let bytes = report.standing_bytes().expect("hex round-trips");
         assert_eq!(
-            fault_policy::decode_windows(&bytes).expect("the window list decodes"),
+            fault_policy::decode_windows(&unhex(&report.standing))
+                .expect("the window list decodes"),
             standing_windows(WINDOWS, &[], &report.actions).unwrap(),
             "both faulting actions reach the window list"
         );
@@ -400,7 +399,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            fault_policy::decode_windows(&report.standing_bytes().unwrap()).unwrap(),
+            fault_policy::decode_windows(&unhex(&report.standing)).unwrap(),
             inherited
         );
     }
@@ -412,15 +411,6 @@ mod tests {
         let decoded: BugReport = serde_json::from_str(&text).expect("deserialize");
         assert_eq!(decoded, report);
         assert_eq!(decoded.observations.stop, FaultStop::Assertion { point: 1 });
-    }
-
-    #[test]
-    fn a_malformed_hex_field_is_an_error_rather_than_a_panic() {
-        let mut report = sample();
-        report.standing = "0".to_owned();
-        assert!(report.standing_bytes().is_err());
-        report.standing = "zz".to_owned();
-        assert!(report.standing_bytes().is_err());
     }
 
     #[test]
