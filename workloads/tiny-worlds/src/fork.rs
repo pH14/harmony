@@ -170,23 +170,6 @@ impl Config {
         self.validate()?;
         crate::reachable(self.initial(), |s| self.goal(s), |s, a| self.step(s, a))
     }
-    pub fn dead_route_is_dead(&self) -> Result<bool, String> {
-        self.validate()?;
-        let dead = State {
-            route: DEAD,
-            position: self.fork + 1,
-            ..self.initial()
-        };
-        let reached = crate::reachable(
-            dead,
-            |s| self.goal(s),
-            |s, a| match self.step(s, a) {
-                next if next.route == DEAD => next,
-                _ => s,
-            },
-        )?;
-        Ok(!reached)
-    }
 }
 
 #[cfg(test)]
@@ -205,6 +188,24 @@ mod tests {
 
     fn tape(w: &Config, actions: &[u8]) -> State {
         actions.iter().fold(w.initial(), |s, &a| w.step(s, a))
+    }
+
+    fn dead_route_is_dead(w: &Config) -> Result<bool, String> {
+        w.validate()?;
+        let dead = State {
+            route: DEAD,
+            position: w.fork + 1,
+            ..w.initial()
+        };
+        let reached = crate::reachable(
+            dead,
+            |s| w.goal(s),
+            |s, a| match w.step(s, a) {
+                next if next.route == DEAD => next,
+                _ => s,
+            },
+        )?;
+        Ok(!reached)
     }
 
     fn dead_tip(w: &Config) -> State {
@@ -246,7 +247,7 @@ mod tests {
         assert_eq!((tip.route, tip.position), (DEAD, w.tip()));
         assert_eq!(w.step(tip, w.advance(w.tip())), tip);
         assert_eq!(w.key(tip, false).tier, u16::from(w.tip()));
-        assert!(w.dead_route_is_dead().unwrap());
+        assert!(dead_route_is_dead(&w).unwrap());
     }
 
     #[test]
