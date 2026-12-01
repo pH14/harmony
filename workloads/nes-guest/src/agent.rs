@@ -106,10 +106,6 @@ impl<C: Core> Agent<C> {
         self.frame
     }
 
-    pub fn core_mut(&mut self) -> &mut C {
-        &mut self.core
-    }
-
     pub fn prime_billboard(
         &mut self,
         billboard: &mut [u8],
@@ -325,13 +321,13 @@ mod tests {
         agent.step(&mut h, &mut buf).unwrap();
         assert!(h.reachables.is_empty());
 
-        agent.core_mut().ram_mut()[addr::LEVEL_NUMBER] = 1;
+        agent.core.ram_mut()[addr::LEVEL_NUMBER] = 1;
         agent.step(&mut h, &mut buf).unwrap();
         assert_eq!(h.reachables, vec![regs::POINT_LEVEL_CLEARED]);
         agent.step(&mut h, &mut buf).unwrap();
         assert_eq!(h.reachables.len(), 1, "fires once");
 
-        agent.core_mut().ram_mut()[addr::WORLD_NUMBER] = 4;
+        agent.core.ram_mut()[addr::WORLD_NUMBER] = 4;
         agent.step(&mut h, &mut buf).unwrap();
         assert_eq!(
             h.reachables,
