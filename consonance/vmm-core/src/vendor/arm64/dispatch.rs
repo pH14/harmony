@@ -207,18 +207,6 @@ impl Arm64Devices {
 }
 
 impl<B: Backend<A = Arm64>> Vmm<B> {
-    pub fn canonical_arm64_gic_state(&mut self) -> Result<Option<gicv3::GicState>, VmmError> {
-        let vcpu = self.backend.save()?;
-        match (vcpu.gic.as_ref(), self.devices.gic.as_ref()) {
-            (Some(_), Some(_)) => Err(VmmError::ContractViolation(
-                "both in-kernel and userspace GICv3 fabrics are wired".to_string(),
-            )),
-            (Some(gic), None) => Ok(Some(records::gic_from_backend(gic))),
-            (None, Some(gic)) => Ok(Some(gic.snapshot())),
-            (None, None) => Ok(None),
-        }
-    }
-
     pub(crate) fn dispatch_sysreg(
         &mut self,
         sysreg: u32,
@@ -1737,15 +1725,6 @@ mod tests {
         assert!(is_gicd_irouter_half(last + 4));
         assert!(!is_gicd_irouter_half(first - 4));
         assert!(!is_gicd_irouter_half(last + 8));
-    }
-
-    #[test]
-    fn canonical_gic_state_reports_the_userspace_fabric() {
-        let mut vmm = mock_vmm(Vec::new());
-        assert_eq!(vmm.canonical_arm64_gic_state().unwrap(), None);
-        let expected = new_gic().snapshot();
-        vmm.wire_gic(new_gic());
-        assert_eq!(vmm.canonical_arm64_gic_state().unwrap(), Some(expected));
     }
 
     #[test]
