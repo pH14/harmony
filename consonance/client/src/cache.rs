@@ -81,11 +81,6 @@ impl Eq for Lease {}
 
 impl Lease {
     #[must_use]
-    pub fn key_len(&self) -> usize {
-        self.key_len
-    }
-
-    #[must_use]
     pub fn depth(&self) -> u32 {
         self.depth
     }
@@ -1117,7 +1112,11 @@ mod tests {
             (b"", None),
         ] {
             let found = index.lookup(space, probe);
-            assert_eq!(found.as_ref().map(Lease::key_len), expected, "{probe:?}");
+            assert_eq!(
+                found.as_ref().map(|lease| lease.key_len),
+                expected,
+                "{probe:?}"
+            );
             if let Some(lease) = found {
                 index.release(lease);
             }
@@ -1364,7 +1363,7 @@ mod tests {
             "of two equal leaves the earlier one goes first"
         );
         let a = index.lookup(space, b"a").unwrap();
-        assert_eq!(a.key_len(), 1);
+        assert_eq!(a.key_len, 1);
         let stats = index.stats();
         assert_eq!((stats.evictions, stats.refusals), (1, 2));
         assert!(stats.charged <= stats.budget);
