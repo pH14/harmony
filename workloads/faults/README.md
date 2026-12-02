@@ -712,12 +712,11 @@ needs the network the first time, and the test image follows the harness's
 [arm64 image](../harness/README.md#arm64-images) pattern: the node program is
 built with `go-env.sh`, and the image is the runtime's musl root, which holds
 `mkfs.ext4`, because image admission rejects Debian's arm64 binaries. It
-replays each input twice with
-`harmony debug run --repeat 2`, and runs `check.py`, which requires these
-messages, one supervisor line naming the failed request of the expected class
-and the expected number of remounts in each replay, and the same lines and
-messages in both replays. It needs KVM and a guest kernel and initramfs built
-from the same tree, so CI does not run it.
+replays each input twice with `harmony debug run --repeat 2`, and runs
+`check.py`, which requires these messages, one supervisor line naming the
+failed request of the expected class and the expected number of remounts in
+each replay, and the same lines and messages in both replays. It needs KVM and
+a guest kernel and initramfs built from the same tree, so CI does not run it.
 
 ## Execution
 
