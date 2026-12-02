@@ -14,14 +14,19 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
 tool=${HARMONY_CONTAINER_TOOL:-podman}
 tag=localhost/harmony-disk-fail-once
+runtime=()
 case "$(uname -m)" in
     x86_64) platform=linux/amd64 ;;
-    aarch64) platform=linux/arm64 ;;
+    aarch64)
+        platform=linux/arm64
+        runtime_tag=$(HARMONY_CONTAINER_TOOL="$tool" "$repo/workloads/languages/build-runtime.sh")
+        runtime=(--build-arg "HARMONY_RUNTIME_IMAGE=$runtime_tag")
+        ;;
     *) echo "unsupported host architecture: $(uname -m)" >&2; exit 2 ;;
 esac
 
 mkdir -p "$out"
-"$tool" build --pull=never --network=none --format docker --platform="$platform" \
+"$tool" build --pull=never --network=none --format docker --platform="$platform" "${runtime[@]}" \
     --file "$here/Dockerfile" --tag "$tag" "$repo"
 rm -f "$out/image.oci"
 "$tool" save --format oci-archive --output "$out/image.oci" "$tag"

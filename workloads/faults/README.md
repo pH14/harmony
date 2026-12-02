@@ -706,7 +706,13 @@ the remounted disk. Each input also expects the supervisor's Sometimes
 record for the class it failed.
 
 `run.sh HARMONY KERNEL INITRAMFS OUT` builds the image with podman from local
-base images for the host's architecture, replays each input twice with
+base images for the host's architecture. On arm64 it first builds the shared
+language runtime image with `workloads/languages/build-runtime.sh`, which
+needs the network the first time, and the test image follows the harness's
+[arm64 image](../harness/README.md#arm64-images) pattern: the node program is
+built with `go-env.sh`, and the image is the runtime's musl root, which holds
+`mkfs.ext4`, because image admission rejects Debian's arm64 binaries. It
+replays each input twice with
 `harmony debug run --repeat 2`, and runs `check.py`, which requires these
 messages, one supervisor line naming the failed request of the expected class
 and the expected number of remounts in each replay, and the same lines and
