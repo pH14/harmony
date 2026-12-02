@@ -407,6 +407,7 @@ struct ActionPlan {
     deadline: u64,
     entropy_seed: u64,
     step: u64,
+    ticks: u64,
     guest: Option<GuestChoices>,
 }
 
@@ -442,6 +443,7 @@ impl ActionPlan {
             deadline,
             entropy_seed: action_entropy_seed(actions),
             step: actions.len() as u64,
+            ticks: actions.last().map_or(0, crate::target::action_ticks),
             guest: actions.last().and_then(|action| action.guest),
         })
     }
@@ -633,7 +635,7 @@ thread_local! {
     static RETIRED: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
     static JOB_CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static PARENT_REBUILD_RUNS: std::cell::Cell<searcher::search::telemetry::HostRuns> = const {
-        std::cell::Cell::new(searcher::search::telemetry::HostRuns { actions: 0, ns: 0 })
+        std::cell::Cell::new(searcher::search::telemetry::HostRuns { actions: 0, work: 0, ns: 0 })
     };
 }
 
@@ -2644,12 +2646,15 @@ impl Live {
             decoder,
             &mut stopped,
         );
-        if kind != RunKind::New {
+        if kind == RunKind::Rebuild {
             let ns = u64::try_from(run_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             PARENT_REBUILD_RUNS.with(|total| {
                 let mut sum = total.get();
-                sum.actions = sum.actions.saturating_add(1);
-                sum.ns = sum.ns.saturating_add(ns);
+                sum.add(searcher::search::telemetry::HostRuns {
+                    actions: 1,
+                    work: plan.ticks,
+                    ns,
+                });
                 total.set(sum);
             });
         }
@@ -5260,10 +5265,101 @@ mod tests {
                 });
             })
             .unwrap();
-        let after = thread_parent_rebuild_runs();
-        assert_eq!(after.actions - before.actions, 2);
+        let rebuilt = thread_parent_rebuild_runs().since(before);
+        assert_eq!((rebuilt.actions, rebuilt.work), (2, 2));
         assert_eq!(target.history.receipt(), endpoint.history.receipt());
         assert_eq!(*target.accumulator(), endpoint.accumulator);
+    }
+
+    #[test]
+    fn an_action_whose_parent_was_evicted_rebuilds_it_apart_from_its_execution_ticks() {
+        let wait = |ticks| -> FaultAction {
+            FaultOperation::Wait(std::num::NonZeroU16::new(ticks).unwrap()).into()
+        };
+        let (mut target, _) = keyed_target(FOLDING);
+        LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_runs_live(&[1; 16])));
+        for ticks in [3, 5, 7] {
+            target.apply_and_snapshot(wait(ticks)).unwrap().unwrap();
+        }
+        LIVE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let live = slot.as_mut().unwrap();
+            let dropped = live.chain.truncate(2);
+            live.drop_snapshots(dropped).unwrap();
+        });
+        let before = thread_parent_rebuild_runs();
+        let ticks = target.execution_ticks();
+        target.apply_and_snapshot(wait(11)).unwrap().unwrap();
+        let rebuilt = thread_parent_rebuild_runs().since(before);
+        let depth = LIVE.with(|slot| slot.borrow().as_ref().unwrap().chain.links());
+        LIVE.with(|slot| slot.borrow_mut().take());
+        assert_eq!((rebuilt.actions, rebuilt.work), (2, 5 + 7));
+        assert_eq!(target.execution_ticks() - ticks, 11);
+        assert_eq!(target.actions().len(), 4);
+        assert_eq!(depth, 5);
+    }
+
+    #[test]
+    fn a_job_reports_its_parent_rebuild_ticks_apart_from_its_execution_work() {
+        use searcher::search::{
+            archive::RetentionPolicy,
+            campaign::{CampaignConfig, JobSpec, run_job},
+            draw::DrawMixture,
+        };
+        let wait = |ticks| -> FaultAction {
+            FaultOperation::Wait(std::num::NonZeroU16::new(ticks).unwrap()).into()
+        };
+        let actions = [wait(3), wait(5), wait(7), wait(11)];
+        let script = [5, 1, 2, 7];
+        let (mut target, keys) = keyed_target(FOLDING);
+        LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_runs_live(&script)));
+        target.apply_and_snapshot(actions[0]).unwrap().unwrap();
+        let parent = target.apply_and_snapshot(actions[1]).unwrap().unwrap();
+        let endpoint = target.apply_and_snapshot(actions[2]).unwrap().unwrap();
+        LIVE.with(|slot| slot.borrow_mut().take());
+        let (mut target, _) = keyed_target(FOLDING);
+        LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_runs_live(&script)));
+        let workload = capture_fixture_workload(&target).with_fixture_keys(keys);
+        let config = CampaignConfig::<crate::campaign::FaultWorkload> {
+            campaign_seed: 0,
+            workers: 1,
+            execution_budget: 1,
+            host: "test".to_owned(),
+            wall_budget: None,
+            stop_rollout_on_objective: false,
+            stop_campaign_on_objective: false,
+            archive_entry_limit: 32,
+            window: 1,
+            memory_budget_mib: None,
+            materialize_final_artifacts: false,
+            run: crate::campaign::fixture_run(),
+            mixture: DrawMixture::AlphabetOnly,
+            retention: RetentionPolicy::Unprobed,
+            objective_witness_path: None,
+            minimize: None,
+        };
+        let job = JobSpec {
+            reservation: 0,
+            planned_finish: 0,
+            snapshot: Arc::new(parent),
+            replay: vec![actions[2]],
+            replay_certificates: endpoint.history.certificates()[2..].to_vec(),
+            parent_milestones: crate::archive::FaultMilestones::default(),
+            suffix: vec![actions[3]],
+            ceiling: None,
+            candidates: true,
+            choices: None,
+        };
+        let outcome = run_job(&workload, &config, &mut target, &job, None).unwrap();
+        LIVE.with(|slot| slot.borrow_mut().take());
+        assert_eq!(outcome.result.actions.len(), 1);
+        assert_eq!(outcome.execution_work, 7 + 11);
+        let host = outcome.host.unwrap();
+        assert_eq!(host.parent_replay_actions, 1);
+        assert_eq!(
+            (host.parent_rebuild.actions, host.parent_rebuild.work),
+            (2, 3 + 5)
+        );
     }
 
     #[test]

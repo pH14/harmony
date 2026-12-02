@@ -7884,6 +7884,7 @@ mod tests {
                 .filter(|targets| targets.host_runs)
                 .map(|_| crate::search::telemetry::HostRuns {
                     actions: target.execution_work,
+                    work: target.execution_work.saturating_mul(2),
                     ns: target.execution_work,
                 })
         }
@@ -11558,11 +11559,19 @@ mod tests {
                 .map(|(_, job)| (job.sequence, job.reservation))
                 .collect::<Vec<_>>()
         );
-        assert!(
-            records
-                .iter()
-                .zip(&jobs)
-                .all(|(record, (_, job))| record.parent_rebuild.actions == job.execution_work)
+        assert!(records.iter().zip(&jobs).all(|(record, (_, job))| {
+            record.parent_rebuild.actions == job.execution_work
+                && record.parent_rebuild.work == 2 * job.execution_work
+        }));
+        let mut rebuilt = crate::search::telemetry::HostRuns::default();
+        for record in &records {
+            rebuilt.add(record.parent_rebuild);
+        }
+        assert!(rebuilt.work > 0);
+        assert_eq!(hosted.0.telemetry.parent_rebuild, rebuilt);
+        assert_eq!(
+            plain.0.telemetry.parent_rebuild,
+            crate::search::telemetry::HostRuns::default()
         );
     }
     #[test]

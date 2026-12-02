@@ -1030,7 +1030,22 @@ after setup. This logical counter is monotonic across target reset and snapshot
 restore; longer waits cost more even when an endpoint is cached. The separate
 `guest_horizons` diagnostic counts action evaluations that enter the guest;
 cache reuse can change the count and reset clears it. Setup, prefix
-reconstruction, and failed actions are outside the logical counter. Replay
+reconstruction, and failed actions are outside the logical counter. A search's
+`execution_ticks` is the stream's bootstrap execution work plus every job row's
+`execution_work`: each job's replayed archive path and drawn suffix. Prefix
+reconstruction depends on what the session and the snapshot cache still hold,
+so the same search rebuilds different parents on different hosts and after a
+restart. `report.json` and `campaign-summary.json` instead report, as
+`parent_rebuild_ticks`, the requested guest ticks of the actions rebuilt during
+the jobs this process admitted; each job's share is its `parent_rebuild.work`
+in `job-host.jsonl`. Rebuilds outside a job, such as those while the search
+starts, are in neither figure. A resumed search's `execution_ticks` covers the
+whole stream, while its `parent_rebuild_ticks` and `job-host.jsonl` cover only
+the jobs the resuming process admitted. The actions of the settle phase below
+are in neither figure unless the phase found a violation, which adds them to
+the job's `execution_work`. A parent the phase rebuilds, and the job's endpoint
+rebuilt when the phase ends, count in `parent_rebuild`. The `--for` budget is
+host wall time and counts rebuilds; `--executions` counts jobs. Replay
 continues an enabled continuous checker with waits of 10 ms through 40.96 s,
 doubling only while its completed generation is stale or faults remain pending.
 `actions_applied` remains the recorded input prefix, while `settle_actions` and
@@ -1557,11 +1572,12 @@ which is reported on stderr and ends its lines. `wall_ns` is the job's host wall
 time on its worker, from parent restore through the result digest.
 `parent_actions` is the parent's depth in actions. `parent_replay_actions` is the archive path replayed from a retained keyframe
 snapshot to the parent (0 when the parent's own snapshot was retained).
-`parent_rebuild` counts the actions the session re-executed during the job to
-reach a prefix it did not hold, as a prefix rebuild or a replayed archive
-action, with their host time in `ns`. An action cut off before it returned
-counts too. 0 actions means the parent was restored
-from a cached snapshot. A campaign records its first 64 bugs. After that
+`parent_rebuild` counts the actions the session rebuilt during the job to
+reach a prefix it did not hold, with their requested guest ticks in `work` and
+their host time in `ns`. An action cut off before it returned counts too. The
+replayed archive path is not a rebuild: it counts in `parent_replay_actions`
+and in the job's `execution_work`. 0 actions means the session held the
+snapshot it started from. A campaign records its first 64 bugs. After that
 it records a bug only when it violates a property that no recorded bug
 violates, so a campaign records at most 64 bugs plus one for each property
 first violated after the 64th, and a long campaign whose first bugs share one

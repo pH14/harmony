@@ -564,6 +564,8 @@ pub struct Report {
     pub park_aims: crate::archive::ParkAims,
     pub replays: Vec<ReplaySummary>,
     pub execution_ticks: u64,
+    #[serde(default)]
+    pub parent_rebuild_ticks: u64,
     pub wall_seconds: u64,
     #[serde(default)]
     pub watchdog_cutoffs: u64,
@@ -613,6 +615,7 @@ impl Report {
             park_aims: crate::archive::ParkAims::default(),
             replays: Vec::new(),
             execution_ticks: 0,
+            parent_rebuild_ticks: 0,
             wall_seconds: 0,
             watchdog_cutoffs: 0,
             hang_reports: Vec::new(),
@@ -622,6 +625,18 @@ impl Report {
             jobs_cancelled: 0,
             interrupted: false,
         }
+    }
+
+    pub fn count_guest_ticks(
+        &mut self,
+        execution_work: u64,
+        telemetry: &searcher::search::telemetry::CampaignTelemetry,
+        summary: &mut serde_json::Value,
+    ) {
+        self.execution_ticks = execution_work;
+        self.parent_rebuild_ticks = telemetry.parent_rebuild.work;
+        summary["execution_ticks"] = self.execution_ticks.into();
+        summary["parent_rebuild_ticks"] = self.parent_rebuild_ticks.into();
     }
 
     pub fn write(&self, directory: &std::path::Path) -> Result<(), Box<dyn Error>> {
@@ -1085,7 +1100,6 @@ mod live {
             "workers": campaign_report.campaign.telemetry.workers.len(),
             "execution_budget": campaign_report.campaign.execution_budget,
             "executions": campaign_report.campaign.executions_completed,
-            "execution_ticks": campaign_report.campaign.execution_work,
             "stream_sha256": campaign_report.campaign.stream_sha256,
             "archive_entries": archive.entries.len(),
             "progress": archive.progress_watermark,
@@ -1127,6 +1141,11 @@ mod live {
         if !archive.parked_pauses.is_empty() {
             summary["parked_pauses"] = json!(archive.parked_pauses);
         }
+        report.count_guest_ticks(
+            campaign_report.campaign.execution_work,
+            &campaign_report.campaign.telemetry,
+            &mut summary,
+        );
         std::fs::write(
             options.output.join("campaign-summary.json"),
             serde_json::to_vec_pretty(&summary)?,
@@ -1138,7 +1157,6 @@ mod live {
         report.undecided_checks = archive.undecided_checks;
         report.park_aims = archive.park_aims.clone();
         report.executions = campaign_report.campaign.executions_completed;
-        report.execution_ticks = campaign_report.campaign.execution_work;
         report.bugs = super::bug_summaries(
             &written,
             previous,
@@ -2271,6 +2289,32 @@ mod tests {
             written["park_aims"],
             serde_json::json!({"armed": 3, "landings": 2, "sites": {"64": 2}})
         );
+    }
+
+    #[test]
+    fn the_report_and_summary_carry_parent_rebuild_ticks_beside_execution_ticks() {
+        let mut report = search_report("identity");
+        let telemetry = searcher::search::telemetry::CampaignTelemetry {
+            parent_rebuild: searcher::search::telemetry::HostRuns {
+                actions: 2,
+                work: 8,
+                ns: 1_000,
+            },
+            ..Default::default()
+        };
+        let mut summary = serde_json::json!({"executions": 3});
+        report.count_guest_ticks(18, &telemetry, &mut summary);
+        let directory = tempfile::tempdir().expect("temp dir");
+        report.write(directory.path()).expect("write the report");
+        let written: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("report.json")).expect("read the report"),
+        )
+        .expect("report is JSON");
+        for figures in [&written, &summary] {
+            assert_eq!(figures["execution_ticks"], 18);
+            assert_eq!(figures["parent_rebuild_ticks"], 8);
+        }
+        assert_eq!(summary["executions"], 3);
     }
 
     #[test]

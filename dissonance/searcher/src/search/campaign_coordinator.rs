@@ -46,8 +46,8 @@ use crate::search::rand::RomuDuoJrRand;
 use crate::search::rollout::{JobCeiling, RolloutStop};
 use crate::search::shrink::JobKind;
 use crate::search::telemetry::{
-    CampaignTelemetry, HostRuns, HostTimes, IdleClock, IdleReason, JobHostRecord, Moment,
-    WorkerTelemetry, nanos_since, now, thread_schedstat,
+    CampaignTelemetry, HostTimes, IdleClock, IdleReason, JobHostRecord, Moment, WorkerTelemetry,
+    nanos_since, now, thread_schedstat,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -120,19 +120,16 @@ pub fn run_job<G: Workload>(
     let result_sha256 = workload.certified_result_sha256(&result, target)?;
     let execution_work =
         execution_work_delta(work_before, workload.execution_work(target), "worker")?;
-    let host = rebuild_before.map(|before| {
-        let after = workload.parent_rebuild_runs(target).unwrap_or(before);
-        JobHostRecord {
-            sequence: 0,
-            reservation: u64::try_from(job.reservation).unwrap_or(u64::MAX),
-            wall_ns: nanos_since(started),
-            parent_actions: 0,
-            parent_replay_actions: u64::try_from(job.replay.len()).unwrap_or(u64::MAX),
-            parent_rebuild: HostRuns {
-                actions: after.actions.saturating_sub(before.actions),
-                ns: after.ns.saturating_sub(before.ns),
-            },
-        }
+    let host = rebuild_before.map(|before| JobHostRecord {
+        sequence: 0,
+        reservation: u64::try_from(job.reservation).unwrap_or(u64::MAX),
+        wall_ns: nanos_since(started),
+        parent_actions: 0,
+        parent_replay_actions: u64::try_from(job.replay.len()).unwrap_or(u64::MAX),
+        parent_rebuild: workload
+            .parent_rebuild_runs(target)
+            .unwrap_or(before)
+            .since(before),
     });
     Ok(JobOutcome {
         reservation: job.reservation,
@@ -1573,6 +1570,9 @@ where
         coordinator_profile.stream_write_ns = coordinator_profile
             .stream_write_ns
             .saturating_add(profile_elapsed(stream_started));
+        if let Some(host) = &host {
+            telemetry.parent_rebuild.add(host.parent_rebuild);
+        }
         if let (Some(sink), Some(host)) = (job_host.as_mut(), host) {
             let mut line = serde_json::to_vec(&JobHostRecord {
                 sequence,
