@@ -564,6 +564,8 @@ pub struct Report {
     pub park_aims: crate::archive::ParkAims,
     pub replays: Vec<ReplaySummary>,
     pub execution_ticks: u64,
+    #[serde(default)]
+    pub parent_rebuild_ticks: u64,
     pub wall_seconds: u64,
     #[serde(default)]
     pub watchdog_cutoffs: u64,
@@ -613,6 +615,7 @@ impl Report {
             park_aims: crate::archive::ParkAims::default(),
             replays: Vec::new(),
             execution_ticks: 0,
+            parent_rebuild_ticks: 0,
             wall_seconds: 0,
             watchdog_cutoffs: 0,
             hang_reports: Vec::new(),
@@ -1086,6 +1089,7 @@ mod live {
             "execution_budget": campaign_report.campaign.execution_budget,
             "executions": campaign_report.campaign.executions_completed,
             "execution_ticks": campaign_report.campaign.execution_work,
+            "parent_rebuild_ticks": campaign_report.campaign.telemetry.parent_rebuild.work,
             "stream_sha256": campaign_report.campaign.stream_sha256,
             "archive_entries": archive.entries.len(),
             "progress": archive.progress_watermark,
@@ -1139,6 +1143,7 @@ mod live {
         report.park_aims = archive.park_aims.clone();
         report.executions = campaign_report.campaign.executions_completed;
         report.execution_ticks = campaign_report.campaign.execution_work;
+        report.parent_rebuild_ticks = campaign_report.campaign.telemetry.parent_rebuild.work;
         report.bugs = super::bug_summaries(
             &written,
             previous,
