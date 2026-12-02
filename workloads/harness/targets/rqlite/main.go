@@ -36,6 +36,7 @@ const (
 	readLevel = "linearizable"
 	modeEnv   = "HARNESS_RQLITE_MODE"
 	loadEnv   = "HARNESS_RQLITE_LOAD"
+	nodesEnv  = "HARNESS_RQLITE_NODES"
 )
 
 const loadPlaceholder = "load-PPPPPPPPPPPPPPPP-"
@@ -624,6 +625,18 @@ func (c *client) load(ctx context.Context, token string) error {
 	return nil
 }
 
+func nodeCount() (int, error) {
+	text := os.Getenv(nodesEnv)
+	switch text {
+	case "":
+		return len(nodes), nil
+	case "1", "3":
+		n, _ := strconv.Atoi(text)
+		return n, nil
+	}
+	return 0, fmt.Errorf("bad %s %q: want 1 or 3", nodesEnv, text)
+}
+
 func loadRate() (uint64, error) {
 	text := os.Getenv(loadEnv)
 	if text == "" {
@@ -1044,6 +1057,14 @@ func (adapter) Ready(ctx context.Context) error {
 }
 
 func main() {
+	count, err := nodeCount()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	nodes = nodes[:count]
+	nodeNames = nodeNames[:count]
+	stepdownTargets = stepdownTargets[:count+1]
 	if len(os.Args) == 2 {
 		var run func() error
 		switch os.Args[1] {

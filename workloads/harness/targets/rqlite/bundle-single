@@ -1,0 +1,7 @@
+setup /opt/harmony/setup.sh
+node n1 /opt/harmony/node.sh n1 4001 4002 1
+disk n1 /tmp/rqlite/n1 256M
+log n1 /tmp/rqlite/n1.log
+ready /usr/bin/env HARNESS_RQLITE_NODES=1 /opt/harmony/rqlite-harness ready
+workload /usr/bin/env HARNESS_RQLITE_NODES=1 /opt/harmony/rqlite-harness drive
+check /usr/bin/env HARNESS_RQLITE_NODES=1 /opt/harmony/rqlite-harness check
