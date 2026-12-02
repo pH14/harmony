@@ -5272,6 +5272,34 @@ mod tests {
     }
 
     #[test]
+    fn an_action_whose_parent_was_evicted_rebuilds_it_apart_from_its_execution_ticks() {
+        let wait = |ticks| -> FaultAction {
+            FaultOperation::Wait(std::num::NonZeroU16::new(ticks).unwrap()).into()
+        };
+        let (mut target, _) = keyed_target(FOLDING);
+        LIVE.with(|slot| *slot.borrow_mut() = Some(scripted_runs_live(&[1; 16])));
+        for ticks in [3, 5, 7] {
+            target.apply_and_snapshot(wait(ticks)).unwrap().unwrap();
+        }
+        LIVE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let live = slot.as_mut().unwrap();
+            let dropped = live.chain.truncate(2);
+            live.drop_snapshots(dropped).unwrap();
+        });
+        let before = thread_parent_rebuild_runs();
+        let ticks = target.execution_ticks();
+        target.apply_and_snapshot(wait(11)).unwrap().unwrap();
+        let rebuilt = thread_parent_rebuild_runs().since(before);
+        let depth = LIVE.with(|slot| slot.borrow().as_ref().unwrap().chain.links());
+        LIVE.with(|slot| slot.borrow_mut().take());
+        assert_eq!((rebuilt.actions, rebuilt.work), (2, 5 + 7));
+        assert_eq!(target.execution_ticks() - ticks, 11);
+        assert_eq!(target.actions().len(), 4);
+        assert_eq!(depth, 5);
+    }
+
+    #[test]
     fn a_job_reports_its_parent_rebuild_ticks_apart_from_its_execution_work() {
         use searcher::search::{
             archive::RetentionPolicy,

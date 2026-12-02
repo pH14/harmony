@@ -500,11 +500,14 @@ report carry them, and replay rejects a workload whose identity or units do not
 match. A work budget stops new admissions after the measured total reaches the
 budget; already reserved jobs drain and can overshoot it. The measured total is
 the bootstrap's execution work plus each admitted job's, and a minimizing
-search adds the incumbent work it admits; parents a workload executes again
-because it no longer holds them are outside it and reported as
-`parent_rebuild`. A wall budget counts the host time this process has spent
-since bootstrap, which includes that work. Physical cache or backend counters remain workload
-diagnostics and never replace the logical counter.
+search adds the incumbent work it admits. Parents a workload executes again
+during a job because it no longer holds them are outside the total and
+reported as `parent_rebuild`. Parents it executes again on the coordinator's
+own target, during bootstrap or while a minimizing search rebuilds its
+incumbent, are in neither figure. A wall budget counts the host time this
+process has spent since bootstrap, so it includes every later rebuild. Physical
+cache or backend counters remain workload diagnostics and never replace the
+logical counter.
 
 Run the core checks with:
 
