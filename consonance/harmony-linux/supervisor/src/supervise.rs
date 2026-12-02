@@ -1646,6 +1646,138 @@ mod tests {
         );
     }
 
+    const THEN_POWER_LOSS: u64 = 1 << 59;
+
+    fn fail_once_then_power_loss() -> [(u16, ProcessAction, u64, u64); 3] {
+        [
+            (
+                0,
+                ProcessAction::DiskFailOnce {
+                    choice: THEN_POWER_LOSS,
+                },
+                100,
+                130,
+            ),
+            (0, ProcessAction::Restart, 194, 224),
+            (
+                0,
+                ProcessAction::PowerLoss {
+                    choice: THEN_POWER_LOSS,
+                },
+                194,
+                224,
+            ),
+        ]
+    }
+
+    fn power_loss_of_a_running_node() -> [Action; 2] {
+        [
+            Action::Kill(0),
+            Action::PowerLoss {
+                node: 0,
+                choice: THEN_POWER_LOSS,
+                kill: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn an_exit_between_a_failed_request_and_the_power_loss_after_it_is_excused_until_the_power_loss()
+     {
+        let windows = fail_once_then_power_loss();
+        let mut sup = Supervisor::new(1);
+        sup.note_workload_ready(false);
+        assert_eq!(sup.poll(&standing(90, &windows), &[]), []);
+        assert!(matches!(
+            sup.poll(&standing(100, &windows), &[]).as_slice(),
+            [Action::SetDiskMode {
+                mode: DiskMode::FailOnce(_),
+                ..
+            }]
+        ));
+        assert!(matches!(
+            sup.poll(&standing(130, &windows), &[]).as_slice(),
+            [Action::SetDiskMode {
+                mode: DiskMode::Normal,
+                ..
+            }]
+        ));
+        assert!(!sup.note_table_left(0, true).unwrap());
+        sup.check_table_leaves().unwrap();
+        assert_eq!(
+            sup.nodes[0].failed_request,
+            FailedRequestExcuse::UntilRestart
+        );
+        assert_eq!(sup.poll(&standing(140, &windows), &[]), []);
+        assert_eq!(sup.poll(&standing(150, &windows), &[0]), restart(true));
+        assert!(sup.exit_excused(0));
+        assert_eq!(sup.take_failed_request_exits(), [0]);
+        assert!(sup.take_natural_deaths().is_empty());
+        assert_eq!(sup.nodes[0].failed_request, FailedRequestExcuse::UntilReady);
+        assert_eq!(sup.poll(&standing(170, &windows), &[]), []);
+        assert!(sup.exit_excused(0));
+        assert_eq!(
+            sup.poll(&standing(194, &windows), &[]),
+            power_loss_of_a_running_node()
+        );
+        assert_eq!(sup.nodes[0].failed_request, FailedRequestExcuse::None);
+        sup.check_table_leaves().unwrap();
+        assert_eq!(sup.poll(&standing(200, &windows), &[0]), []);
+        assert!(sup.take_natural_deaths().is_empty());
+        assert!(sup.take_failed_request_exits().is_empty());
+        assert_eq!(sup.poll(&standing(224, &windows), &[]), restart(true));
+        sup.note_workload_ready(true);
+        assert_eq!(sup.poll(&standing(230, &windows), &[]), []);
+        assert!(!sup.exit_excused(0));
+        assert_eq!(sup.poll(&standing(240, &windows), &[0]), restart(false));
+        assert_eq!(sup.take_natural_deaths(), [0]);
+        assert!(sup.take_failed_request_exits().is_empty());
+        assert_eq!(sup.counters().unexpected_deaths, 1);
+    }
+
+    #[test]
+    fn one_poll_across_a_fail_once_then_power_loss_closes_the_table_before_the_power_loss() {
+        let windows = fail_once_then_power_loss();
+        let whole = standing(400, &windows);
+        for step in whole.steps(Some(90)) {
+            if step.node(0).power_loss.is_some() {
+                assert_eq!(step.node(0).disk_mode(), DiskMode::Normal);
+            }
+        }
+        let mut sup = Supervisor::new(1);
+        assert_eq!(sup.poll(&standing(90, &windows), &[]), []);
+        let [loss_kill, loss] = power_loss_of_a_running_node();
+        assert_eq!(
+            sup.poll(&whole, &[]),
+            [
+                Action::SetDiskMode {
+                    node: 0,
+                    mode: DiskMode::FailOnce(process_proto::DiskFailure::from_choice(
+                        THEN_POWER_LOSS
+                    )),
+                    close: CloseSync::IgnoreErrors,
+                },
+                Action::SetDiskMode {
+                    node: 0,
+                    mode: DiskMode::Normal,
+                    close: CloseSync::IgnoreErrors,
+                },
+                loss_kill,
+                loss,
+                Action::Start {
+                    node: 0,
+                    after_fault: true
+                },
+            ]
+        );
+        assert!(!sup.note_table_left(0, true).unwrap());
+        sup.check_table_leaves().unwrap();
+        assert_eq!(sup.nodes[0].failed_request, FailedRequestExcuse::None);
+        assert_eq!(sup.poll(&standing(410, &windows), &[]), []);
+        assert_eq!(sup.poll(&standing(420, &windows), &[0]), restart(false));
+        assert_eq!(sup.take_natural_deaths(), [0]);
+    }
+
     #[test]
     fn a_remount_between_reports_leaves_the_later_tables_of_the_poll_pending() {
         let mut sup = Supervisor::new(1);
