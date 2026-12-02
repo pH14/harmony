@@ -1037,8 +1037,9 @@ in `job-host.jsonl`. Rebuilds outside a job, such as those while the search
 starts, are in neither figure. A resumed search's `execution_ticks` covers the
 whole stream, while its `parent_rebuild_ticks` and `job-host.jsonl` cover only
 the jobs the resuming process admitted. The actions of the settle phase below
-are in neither figure, but a parent it rebuilds, and the job's endpoint rebuilt
-when the settle phase ends, count in `parent_rebuild`. The `--for` budget is
+are in neither figure unless the phase found a violation, which adds them to
+the job's `execution_work`. A parent the phase rebuilds, and the job's endpoint
+rebuilt when the phase ends, count in `parent_rebuild`. The `--for` budget is
 host wall time and counts rebuilds; `--executions` counts jobs. Replay
 continues an enabled continuous checker with waits of 10 ms through 40.96 s,
 doubling only while its completed generation is stale or faults remain pending.
