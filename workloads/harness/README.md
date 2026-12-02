@@ -689,7 +689,7 @@ as JSON, and exits 3 when it finds violations.
 
 ## rqlite
 
-`targets/rqlite` runs three `rqlited` nodes at 10.77.0.1-3 in `harness-net`
+`targets/rqlite` runs three `rqlited` nodes, or one in `bundle-single`, at 10.77.0.1-3 in `harness-net`
 namespaces, with HTTP ports 4001, 4003 and 4005, Raft ports 4002, 4004 and
 4006 and data under `/tmp/rqlite/<node>`. The setup script forwards the HTTP
 ports on 127.0.0.1 to the nodes, and the adapter dials 127.0.0.1. `ready`
@@ -718,6 +718,7 @@ absent, and passes `-bootstrap-expect` and `-join` only above one node, since
 rqlited bootstraps a lone node without either. The bundle declares n1's node
 disk and log and no network hooks. The setup script still builds the three
 `harness-net` namespaces, so n1 runs at 10.77.0.1 as in the default bundle.
+Build the image with `--build-arg HARNESS_BUNDLE=bundle-single` to select it.
 
 `bundle-forward` sets `HARNESS_RQLITE_MODE=forward` and drives the `log`
 family on table `log`. `append` inserts a row and returns its

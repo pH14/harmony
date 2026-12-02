@@ -6,6 +6,10 @@ name=${1:?missing node name}
 http_port=${2:?missing HTTP port}
 raft_port=${3:?missing Raft port}
 nodes=${4:-3}
+case "${nodes}" in
+  1|3) ;;
+  *) echo "bad node count ${nodes}: want 1 or 3" >&2; exit 2 ;;
+esac
 index=${name#n}
 address="10.77.0.${index}"
 joins='10.77.0.1:4002,10.77.0.2:4004,10.77.0.3:4006'
