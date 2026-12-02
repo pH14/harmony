@@ -652,12 +652,23 @@ pub fn describe(action: &FaultAction, names: &Names) -> String {
             "flip one bit of a write on {}'s disk and restart it",
             node(index)
         ),
-        FaultOperation::DiskFailOnce(index, ticks) => format!(
-            "fail the {} on {}'s disk within {}",
-            process_proto::DiskFailure::from_choice(action.choice).request(),
-            node(index),
-            span(ticks)
-        ),
+        FaultOperation::DiskFailOnce(index, ticks) => {
+            let fail = format!(
+                "fail the {} on {}'s disk within {}",
+                process_proto::DiskFailure::from_choice(action.choice).request(),
+                node(index),
+                span(ticks)
+            );
+            match action.power_loss_gap() {
+                Some(gap) => format!(
+                    "{fail}, then after {} cut power to {} for {} (unflushed writes lost)",
+                    seconds(gap),
+                    node(index),
+                    span(ticks)
+                ),
+                None => fail,
+            }
+        }
         FaultOperation::Clock {
             node: index,
             offset_ms,
@@ -802,6 +813,7 @@ pub struct Fault {
     pub number: usize,
     pub step: usize,
     pub operation: FaultOperation,
+    pub cuts_power: bool,
     pub description: String,
     pub start_seconds: f64,
     pub end_seconds: f64,
@@ -909,6 +921,7 @@ pub fn explanation(inputs: &Inputs<'_>) -> Explanation {
             number: number + 1,
             step: index + 1,
             operation: actions[index].operation,
+            cuts_power: actions[index].cuts_power(),
             description: describe(&actions[index], &names),
             start_seconds: at(index),
             end_seconds: at(index + 1),
@@ -1164,12 +1177,7 @@ pub fn render(explanation: &Explanation) -> String {
     let power_cuts = explanation
         .faults
         .iter()
-        .filter(|fault| {
-            matches!(
-                fault.operation,
-                FaultOperation::PowerLoss(..) | FaultOperation::PowerLossAll(_)
-            )
-        })
+        .filter(|fault| fault.cuts_power)
         .map(|fault| fault.number.to_string())
         .collect::<Vec<_>>();
     if !power_cuts.is_empty() {
@@ -2303,6 +2311,11 @@ mod tests {
                 (3 << 60) | 3,
                 "fail the 11th plain write on n2's disk within 0.64 s",
             ),
+            (
+                faults_workload::target::FAIL_ONCE_POWER_LOSS_BIT
+                    | 2 << faults_workload::target::FAIL_ONCE_GAP_SHIFT,
+                "fail the 1st plain write on n2's disk within 0.64 s, then after 2.56 s cut power to n2 for 0.64 s (unflushed writes lost)",
+            ),
         ] {
             let action =
                 FaultAction::from(FaultOperation::DiskFailOnce(1, ticks(64))).with_choice(choice);
@@ -2554,13 +2567,32 @@ mod tests {
             assert!(text.contains(expected), "missing {expected:?} in\n{text}");
         }
         assert!(!text.contains("- Power loss:"), "{text}");
-        let mut cut = explanation.clone();
-        cut.faults[1].operation = FaultOperation::PowerLossAll(ticks(256));
-        assert!(
-            render(&cut).contains("- Power loss: fault 2 cuts power, and a node loses every write it had not synced to disk."),
-            "{}",
-            render(&cut)
-        );
+        for cutting in [
+            FaultAction::from(FaultOperation::PowerLossAll(ticks(256))),
+            FaultAction::from(FaultOperation::DiskFailOnce(0, ticks(256)))
+                .with_choice(faults_workload::target::FAIL_ONCE_POWER_LOSS_BIT),
+        ] {
+            let mut cut_actions = actions.clone();
+            cut_actions[2] = cutting;
+            let mut cut = explanation.clone();
+            cut.faults = super::explanation(&Inputs {
+                out: Path::new("/runs/x"),
+                actions: &cut_actions,
+                bundle: BUNDLE,
+                image: "app.oci",
+                seed: 51,
+                expected: &expected,
+                violation: 5,
+                observed: &observed,
+                settings: &settings,
+            })
+            .faults;
+            assert!(
+                render(&cut).contains("- Power loss: fault 2 cuts power, and a node loses every write it had not synced to disk."),
+                "{}",
+                render(&cut)
+            );
+        }
         assert_eq!(explanation.history_error, None);
         explanation.host_history = Some(HostHistory {
             command: "harness-check -family register '/runs/x/copied/tmp/harness/journal'".into(),

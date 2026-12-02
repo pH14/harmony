@@ -42,7 +42,7 @@ ram_mib = 1024
 package = "faults"
 EOF
 
-for input in write flush commit; do
+for input in write flush commit then-power-loss; do
     rm -rf "${out:?}/$input"
     "$harmony" debug run "$out/image.oci" --config "$out/harmony.toml" --seed 1 \
         --actions "$here/$input.json" --repeat 2 --out "$out/$input"
