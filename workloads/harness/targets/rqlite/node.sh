@@ -5,6 +5,7 @@ set -eu
 name=${1:?missing node name}
 http_port=${2:?missing HTTP port}
 raft_port=${3:?missing Raft port}
+nodes=${4:-3}
 index=${name#n}
 address="10.77.0.${index}"
 joins='10.77.0.1:4002,10.77.0.2:4004,10.77.0.3:4006'
@@ -14,11 +15,16 @@ while read -r flag value; do
   set -- "$@" "${flag}" "${value}"
 done </opt/harmony/rqlited-flags
 
+# A lone node bootstraps itself, and naming peers would make it wait for them.
+cluster=""
+if [ "${nodes}" -gt 1 ]; then
+  cluster="-bootstrap-expect ${nodes} -join ${joins}"
+fi
+
 exec /opt/harmony/harness-net exec "${index}" -- /opt/rqlite/rqlited "$@" \
   -node-id "${name}" \
   -http-addr "${address}:${http_port}" \
   -raft-addr "${address}:${raft_port}" \
-  -bootstrap-expect 3 \
-  -join "${joins}" \
+  ${cluster} \
   "/tmp/rqlite/${name}" \
   >>"/tmp/rqlite/${name}.log" 2>&1

@@ -605,6 +605,32 @@ func TestLoadRefusesATemplateWithoutOnePlaceholderPerKey(t *testing.T) {
 	}
 }
 
+func TestNodeCountIsOneOrThreeAndDefaultsToThree(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+		ok    bool
+	}{
+		{"", 3, true},
+		{"1", 1, true},
+		{"3", 3, true},
+		{"0", 0, false},
+		{"2", 0, false},
+		{"4", 0, false},
+		{"01", 0, false},
+		{"x", 0, false},
+	} {
+		t.Setenv(nodesEnv, tc.value)
+		got, err := nodeCount()
+		if got != tc.want || (err == nil) != tc.ok {
+			t.Fatalf("%q: got %d, %v; want %d, ok %v", tc.value, got, err, tc.want, tc.ok)
+		}
+		if err != nil && !strings.Contains(err.Error(), "want 1 or 3") {
+			t.Fatalf("%q: error %q does not name the allowed counts", tc.value, err)
+		}
+	}
+}
+
 func TestLoadRateIsOffUnlessSet(t *testing.T) {
 	for _, tc := range []struct {
 		value string
