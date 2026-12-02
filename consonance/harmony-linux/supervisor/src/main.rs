@@ -2333,12 +2333,12 @@ mod runtime {
             report_failed_request_exits, retire_node_child,
         };
         use harmony_supervisor::disk::FailOnceStatus;
-        use harmony_supervisor::process::{
-            FAIL_ONCE_EXIT_ASSERTION, FAIL_ONCE_FLUSH_ASSERTION, FAIL_ONCE_WRITE_ASSERTION,
-        };
         use harmony_supervisor::reconcile::ActiveWindows;
         use harmony_supervisor::recovery::RecoveryReadiness;
-        use process_proto::ProcessAction;
+        use process_proto::{
+            FAIL_ONCE_EXIT_ASSERTION, FAIL_ONCE_FLUSH_ASSERTION, FAIL_ONCE_WRITE_ASSERTION,
+            ProcessAction,
+        };
         use std::io::{Read, Write};
         use std::os::fd::AsRawFd;
         use std::os::unix::net::UnixStream;

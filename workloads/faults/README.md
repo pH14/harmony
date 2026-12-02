@@ -675,10 +675,9 @@ while that failed request excuses its exit, is written as
 window the record does not say whether the exit came before or after the
 failed request
 ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults)).
-They enter `sometimes.count` and `sometimes.set` like every other passed
-Sometimes, so the shipped strategy, which tiers states by `sometimes.count`,
-puts a state after a window that failed a request at least one tier above an
-otherwise equal state after a window that failed nothing. They are written
+They are reported with every other assertion but stay out of `sometimes.count`
+and `sometimes.set`, because they pass only for actions long enough to fail a
+request and so biased duration draws toward long actions. They are written
 only when they pass, so a run without them reports nothing under
 `never_satisfied`.
 
@@ -1651,7 +1650,8 @@ The archive key is a strategy key compiled by the searcher's assertion keys
 [`faults.toml`](src/faults.toml) keys them. The declarations are:
 
 - `sometimes.count`, the number of Sometimes and Reachable assertions passed,
-  and `sometimes.set`, the top 62 bits of the digest of their sorted ids. SDK
+  and `sometimes.set`, the top 62 bits of the digest of their sorted ids, both
+  without the three fail-once records. SDK
   catalog points and JSON assertions both arrive at run time, so the catalog
   carries the passed set as these two aggregates rather than one value per
   point.

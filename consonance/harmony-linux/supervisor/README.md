@@ -638,7 +638,7 @@ window closes, then restarts after a fault. For a node without a disk, error,
 stall and fail-once windows do nothing and a corruption window only restarts
 the node.
 
-Three Sometimes assertions tell a search that a fail-once window had an effect.
+Three Sometimes assertions record that a fail-once window had an effect.
 When a fail-once report names a failed request, the supervisor writes
 `disk: a fail-once window failed a plain write` or
 `disk: a fail-once window failed a flush`, by the window's class, in the step
@@ -657,7 +657,9 @@ exit. A node that ends later while a failed request excuses its exit is
 written in the poll that reaps it, with `inside_window` false. Each exit
 writes at most one record. The supervisor writes these records only when they
 pass and declares none at startup, so a run without a failed request carries
-none of them.
+none of them. The faults workload reports them but keeps them out of its search
+key, because they pass only for actions long enough to fail a request and so
+biased duration draws toward long actions.
 
 A power loss, corruption or read-only remount runs inside the supervisor's
 poll loop and takes from about 200 ms to a few seconds of guest time, growing

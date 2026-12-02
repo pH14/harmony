@@ -157,6 +157,26 @@ impl DiskRequestClass {
             Self::Flush => "flushes",
         }
     }
+
+    #[must_use]
+    pub fn fail_once_assertion(self) -> &'static str {
+        match self {
+            Self::Write => FAIL_ONCE_WRITE_ASSERTION,
+            Self::Flush => FAIL_ONCE_FLUSH_ASSERTION,
+        }
+    }
+}
+
+pub const FAIL_ONCE_WRITE_ASSERTION: &str = "disk: a fail-once window failed a plain write";
+pub const FAIL_ONCE_FLUSH_ASSERTION: &str = "disk: a fail-once window failed a flush";
+pub const FAIL_ONCE_EXIT_ASSERTION: &str = "disk: a node exited after a fail-once request failed";
+
+#[must_use]
+pub fn is_fail_once_assertion(id: &str) -> bool {
+    matches!(
+        id,
+        FAIL_ONCE_WRITE_ASSERTION | FAIL_ONCE_FLUSH_ASSERTION | FAIL_ONCE_EXIT_ASSERTION
+    )
 }
 
 fn ordinal(value: u64) -> String {

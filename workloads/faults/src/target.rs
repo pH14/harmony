@@ -1707,7 +1707,7 @@ impl FaultObservations {
     #[must_use]
     pub fn sometimes(&self) -> BTreeSet<String> {
         self.assertions
-            .key_ids()
+            .passed_ids()
             .into_iter()
             .map(str::to_owned)
             .collect()
@@ -3307,6 +3307,34 @@ mod tests {
         );
         assert!(!observations.is_bug());
         assert_eq!(observations.exit_kind(), ExitKind::Ok);
+    }
+
+    #[test]
+    fn observations_report_the_fail_once_records_without_keying_them() {
+        let mut capture = decode_sdk_events(&[]).expect("decode");
+        let ids = [
+            process_proto::FAIL_ONCE_WRITE_ASSERTION,
+            process_proto::FAIL_ONCE_FLUSH_ASSERTION,
+            process_proto::FAIL_ONCE_EXIT_ASSERTION,
+            "ordinary",
+        ];
+        for id in ids {
+            let line = format!(
+                r#"{{"antithesis_assert":{{"assert_type":"sometimes","hit":true,"condition":true,"id":"{id}","message":"{id}"}}}}"#
+            );
+            let (id, outcome) = decode_json_event(line.as_bytes())
+                .and_then(|event| event.assertion)
+                .expect("an assertion");
+            capture.assertions.record(id, outcome);
+        }
+        let observations = FaultObservations::new(1, &capture, FaultStop::Deadline);
+        assert_eq!(
+            observations.sometimes(),
+            ids.iter()
+                .map(|id| (*id).to_owned())
+                .collect::<BTreeSet<_>>()
+        );
+        assert_eq!(observations.assertions.key().count, 1);
     }
 
     fn json_pass(pid: u64, id: &str) -> (u64, u32, Vec<u8>) {

@@ -187,12 +187,19 @@ impl Assertions {
     }
 
     #[must_use]
-    pub fn key_ids(&self) -> BTreeSet<&str> {
+    pub fn passed_ids(&self) -> BTreeSet<&str> {
         self.0
             .iter()
             .filter(|(_, outcome)| outcome.feeds_the_key())
             .map(|(id, _)| id.as_str())
             .collect()
+    }
+
+    #[must_use]
+    pub fn key_ids(&self) -> BTreeSet<&str> {
+        let mut ids = self.passed_ids();
+        ids.retain(|id| !process_proto::is_fail_once_assertion(id));
+        ids
     }
 
     #[must_use]
@@ -590,6 +597,36 @@ mod tests {
             AssertionSet::of(["a", "b", "a"])
         );
         assert_ne!(AssertionSet::of(["ab"]), AssertionSet::of(["a", "b"]));
+    }
+
+    fn passed_sometimes(id: &str) -> (String, AssertionOutcome) {
+        let line = format!(
+            r#"{{"antithesis_assert":{{"assert_type":"sometimes","hit":true,"condition":true,"id":"{id}","message":"{id}"}}}}"#
+        );
+        decode(line.as_bytes())
+    }
+
+    #[test]
+    fn the_fail_once_records_are_reported_but_stay_out_of_the_key() {
+        let fail_once = [
+            process_proto::FAIL_ONCE_WRITE_ASSERTION,
+            process_proto::FAIL_ONCE_FLUSH_ASSERTION,
+            process_proto::FAIL_ONCE_EXIT_ASSERTION,
+        ];
+        let mut assertions = Assertions::default();
+        for id in fail_once.into_iter().chain(["ordinary"]) {
+            let (id, outcome) = passed_sometimes(id);
+            assertions.record(id, outcome);
+        }
+        assert_eq!(assertions.0.len(), 4);
+        assert_eq!(
+            assertions.passed_ids(),
+            BTreeSet::from_iter(fail_once.into_iter().chain(["ordinary"]))
+        );
+        assert_eq!(assertions.key_ids(), BTreeSet::from(["ordinary"]));
+        assert_eq!(assertions.key().count, 1);
+        assert_eq!(assertions.key(), AssertionSet::of(["ordinary"]));
+        assert!(assertions.never_satisfied().is_empty());
     }
 
     #[test]

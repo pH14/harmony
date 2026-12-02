@@ -492,22 +492,14 @@ pub fn recovery_record(violation: Option<(u64, u64)>) -> String {
     ) + "\n"
 }
 
-pub const FAIL_ONCE_WRITE_ASSERTION: &str = "disk: a fail-once window failed a plain write";
-pub const FAIL_ONCE_FLUSH_ASSERTION: &str = "disk: a fail-once window failed a flush";
-pub const FAIL_ONCE_EXIT_ASSERTION: &str = "disk: a node exited after a fail-once request failed";
-
 #[must_use]
 pub fn fail_once_record(
     node: u16,
     class: process_proto::DiskRequestClass,
     request: &crate::disk::FailedRequest,
 ) -> String {
-    let id = match class {
-        process_proto::DiskRequestClass::Write => FAIL_ONCE_WRITE_ASSERTION,
-        process_proto::DiskRequestClass::Flush => FAIL_ONCE_FLUSH_ASSERTION,
-    };
     sometimes_record(
-        id,
+        class.fail_once_assertion(),
         "fail-once window",
         &format!(
             r#"{{"node":{node},"ordinal":{},"operation":{},"sector":{},"sectors":{}}}"#,
@@ -522,7 +514,7 @@ pub fn fail_once_record(
 #[must_use]
 pub fn fail_once_exit_record(node: u16, inside_window: bool) -> String {
     sometimes_record(
-        FAIL_ONCE_EXIT_ASSERTION,
+        process_proto::FAIL_ONCE_EXIT_ASSERTION,
         "fail-once exit",
         &format!(r#"{{"node":{node},"inside_window":{inside_window}}}"#),
     )
@@ -651,6 +643,9 @@ pub fn spawn_error_code(error: &io::Error) -> u8 {
 mod tests {
     use super::*;
     use execution_proto::ExecutionSpec;
+    use process_proto::{
+        FAIL_ONCE_EXIT_ASSERTION, FAIL_ONCE_FLUSH_ASSERTION, FAIL_ONCE_WRITE_ASSERTION,
+    };
     use std::path::PathBuf;
 
     #[test]
