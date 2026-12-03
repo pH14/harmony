@@ -212,6 +212,16 @@ CR4.PCIDE requires IA-32e paging: CR0.PG, CR4.PAE, and EFER.LMA must all be
 set. KVM accepts PCIDE without that mode in `KVM_SET_SREGS2`, then fails the
 next VM entry before the guest executes. Restore rejects the combination
 during preflight; a valid long-mode PCIDE state remains restorable.
+
+EFER.LME and EFER.LMA require long mode (CPUID `80000001:EDX[29]`) in the
+installed guest CPUID; EFER.NXE, SVME, FFXSR and AUTOIBRS likewise require NX,
+SVM, FFXSR and AutoIBRS. Kernels that validate EFER in `KVM_SET_SREGS2` return
+`EINVAL` for an EFER bit whose feature the guest CPUID lacks; kernels without
+that validation accept it. Restore preflight applies the rule on every kernel
+and reports `EferFeatureAbsent` with the EFER field and the missing CPUID
+leaf, register and bit. A restore ioctl that fails after preflight reports
+`KvmIoctl` with the ioctl name and the kernel error.
+
 Segment type and DPL fields have four-bit and two-bit encodings. KVM accepts
 larger values through `KVM_SET_SREGS2` and silently truncates them on the next
 save. Restore checks all eight segments before applying any vCPU state.

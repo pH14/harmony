@@ -62,6 +62,7 @@ pub struct KvmBackend {
     supported_xsave_bv: u64,
     supported_cpuid: CpuidModel,
     emulated_cpuid: CpuidModel,
+    guest_cpuid: CpuidModel,
     event_valid_flags: u32,
     host_amd_compatible: bool,
     guest_run_attempted: bool,
@@ -152,6 +153,7 @@ impl KvmBackend {
             supported_xsave_bv,
             supported_cpuid: cpuid_model(supported.as_slice()),
             emulated_cpuid: cpuid_model(emulated.as_slice()),
+            guest_cpuid: CpuidModel::default(),
             event_valid_flags,
             host_amd_compatible,
             guest_run_attempted: false,
@@ -516,7 +518,12 @@ impl KvmBackend {
             ..Default::default()
         }])
         .map_err(|_| BackendError::Internal("EFER MSR list too large"))?;
-        ensure_full_msr_count(self.vcpu.get_msrs(&mut msrs).map_err(kvm_err)?, 1)?;
+        let read = self
+            .vcpu
+            .get_msrs(&mut msrs)
+            .map_err(kvm_err)
+            .map_err(in_ioctl("KVM_GET_MSRS"))?;
+        ensure_full_msr_count(read, 1)?;
         let efer = msrs.as_slice()[0].data;
         if efer & SVME == 0 {
             return Ok(());
@@ -527,7 +534,12 @@ impl KvmBackend {
             ..Default::default()
         }])
         .map_err(|_| BackendError::Internal("EFER MSR list too large"))?;
-        ensure_full_msr_count(self.vcpu.set_msrs(&cleared).map_err(kvm_err)?, 1)
+        let written = self
+            .vcpu
+            .set_msrs(&cleared)
+            .map_err(kvm_err)
+            .map_err(in_ioctl("KVM_SET_MSRS"))?;
+        ensure_full_msr_count(written, 1)
     }
 
     fn restore_msrs(&self, state: &VcpuState) -> Result<()> {
@@ -796,6 +808,7 @@ impl KvmBackend {
         let cpuid = CpuId::from_entries(&entries)
             .map_err(|_| BackendError::Internal("CPUID table too large for KVM"))?;
         self.vcpu.set_cpuid2(&cpuid).map_err(kvm_err)?;
+        self.guest_cpuid = model.clone();
         self.sysenter_32bit = self.host_amd_compatible && !guest_intel_vendor(model);
         self.cpuid_installed = true;
         Ok(())
@@ -1241,6 +1254,7 @@ impl Backend for KvmBackend {
             self.sysenter_virtual_bits,
             self.sysenter_32bit,
         )?;
+        crate::kvm_cpuid::validate_efer(state.sregs.efer, &self.guest_cpuid)?;
         if state.events.flags | kvm_bindings::KVM_VCPUEVENT_VALID_PAYLOAD != self.event_valid_flags
         {
             return Err(BackendError::InvalidState);
@@ -1307,10 +1321,12 @@ impl Backend for KvmBackend {
 
         let restore = || {
             if let Some((format, _)) = self.nested_state_config {
-                self.reload_nested_memory_slots()?;
+                self.reload_nested_memory_slots()
+                    .map_err(in_ioctl("KVM_SET_USER_MEMORY_REGION"))?;
                 let inactive = crate::arch::x86::inactive_nested_state(format);
                 // SAFETY: the inactive header is a complete initialized ABI value whose declared size equals the slice length; the owned vCPU is stopped for the ioctl.
-                unsafe { raw_set_nested_state(self.vcpu.as_raw_fd(), &inactive)? };
+                unsafe { raw_set_nested_state(self.vcpu.as_raw_fd(), &inactive) }
+                    .map_err(in_ioctl("KVM_SET_NESTED_STATE"))?;
                 if format == NestedFormat::Svm {
                     self.release_svm_nested_cache()?;
                 }
@@ -1319,27 +1335,37 @@ impl Backend for KvmBackend {
             restore_sregs2_with_flush(&state.sregs, |sregs| {
                 // SAFETY: the owned vCPU is stopped and the adapter reads a complete SREGS2 value; no guest entry occurs between the flush and exact target write.
                 unsafe { raw_set_sregs2(self.vcpu.as_raw_fd(), sregs) }
-            })?;
-            self.restore_msrs(state)?;
-            self.vcpu.set_xcrs(&xcrs_of(state.xcr0)).map_err(kvm_err)?;
-            self.restore_xsave(&xsave)?;
+            })
+            .map_err(in_ioctl("KVM_SET_SREGS2"))?;
+            self.restore_msrs(state).map_err(in_ioctl("KVM_SET_MSRS"))?;
+            self.vcpu
+                .set_xcrs(&xcrs_of(state.xcr0))
+                .map_err(kvm_err)
+                .map_err(in_ioctl("KVM_SET_XCRS"))?;
+            self.restore_xsave(&xsave)
+                .map_err(in_ioctl("KVM_SET_XSAVE"))?;
             self.vcpu
                 .set_mp_state(kvm_mp_state {
                     mp_state: mp_to_kvm(state.mp_state),
                 })
-                .map_err(kvm_err)?;
+                .map_err(kvm_err)
+                .map_err(in_ioctl("KVM_SET_MP_STATE"))?;
             self.vcpu
                 .set_debug_regs(&to_kvm_debugregs(&state.debugregs))
-                .map_err(kvm_err)?;
+                .map_err(kvm_err)
+                .map_err(in_ioctl("KVM_SET_DEBUGREGS"))?;
             self.vcpu
                 .set_regs(&to_kvm_regs(&state.regs))
-                .map_err(kvm_err)?;
+                .map_err(kvm_err)
+                .map_err(in_ioctl("KVM_SET_REGS"))?;
             self.vcpu
                 .set_vcpu_events(&to_kvm_restore_events(&state.events))
-                .map_err(kvm_err)?;
+                .map_err(kvm_err)
+                .map_err(in_ioctl("KVM_SET_VCPU_EVENTS"))?;
             if let Some(bytes) = &state.nested_state {
                 // SAFETY: contract and capability preflight validated the full initialized ABI byte slice, including its declared size; the owned vCPU is stopped for the ioctl.
-                unsafe { raw_set_nested_state(self.vcpu.as_raw_fd(), bytes)? };
+                unsafe { raw_set_nested_state(self.vcpu.as_raw_fd(), bytes) }
+                    .map_err(in_ioctl("KVM_SET_NESTED_STATE"))?;
             }
 
             Ok(())
@@ -3018,6 +3044,11 @@ mod xsave_diagnostic {
                         subleaf_significant: true,
                         eax: 0x100,
                         ebx: 0x240,
+                        ..Default::default()
+                    },
+                    CpuidEntry {
+                        leaf: 0x8000_0001,
+                        edx: 1 << 29,
                         ..Default::default()
                     },
                 ],

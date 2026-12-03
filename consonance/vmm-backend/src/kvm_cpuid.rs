@@ -70,6 +70,31 @@ fn unavailable(e: &CpuidEntry, reg: Register, requested: u32, available: u32) ->
     }
 }
 
+const EFER_FEATURES: [(u32, &str, u32, Register, u32); 6] = [
+    (8, "LME", 0x8000_0001, Register::Edx, 29),
+    (10, "LMA", 0x8000_0001, Register::Edx, 29),
+    (11, "NXE", 0x8000_0001, Register::Edx, 20),
+    (12, "SVME", 0x8000_0001, Register::Ecx, 2),
+    (14, "FFXSR", 0x8000_0001, Register::Edx, 25),
+    (21, "AUTOIBRS", 0x8000_0021, Register::Eax, 8),
+];
+
+pub(crate) fn validate_efer(efer: u64, guest: &CpuidModel) -> Result<()> {
+    for (efer_bit, field, leaf, register, bit) in EFER_FEATURES {
+        if efer & (1 << efer_bit) != 0
+            && register.read(&entry(&guest.entries, leaf, 0)) & (1 << bit) == 0
+        {
+            return Err(BackendError::EferFeatureAbsent {
+                field,
+                leaf,
+                register: register.name(),
+                bit,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate(
     requested: &CpuidModel,
     supported: &CpuidModel,
@@ -444,5 +469,61 @@ mod tests {
                 Err(BackendError::Unsupported { .. })
             ));
         }
+    }
+
+    #[test]
+    fn each_cpuid_dependent_efer_bit_requires_its_guest_feature() {
+        let empty = CpuidModel::default();
+        for (efer_bit, field, leaf, register, bit) in EFER_FEATURES {
+            let efer = 1 << efer_bit;
+            match validate_efer(efer, &empty) {
+                Err(BackendError::EferFeatureAbsent {
+                    field: f,
+                    leaf: l,
+                    register: r,
+                    bit: b,
+                }) => assert_eq!((f, l, r, b), (field, leaf, register.name(), bit)),
+                other => panic!("EFER.{field} without CPUID: {other:?}"),
+            }
+            let mut feature = CpuidEntry {
+                leaf,
+                ..Default::default()
+            };
+            write(register, &mut feature, 1 << bit);
+            let mut guest = CpuidModel {
+                entries: vec![feature],
+                ..Default::default()
+            };
+            assert!(validate_efer(efer, &guest).is_ok(), "EFER.{field}");
+            guest.entries[0].subleaf = 1;
+            assert!(validate_efer(efer, &guest).is_err(), "EFER.{field} subleaf");
+            guest.entries[0].subleaf = 0;
+            write(register, &mut guest.entries[0], !(1 << bit));
+            assert!(
+                validate_efer(efer, &guest).is_err(),
+                "EFER.{field} other bits"
+            );
+        }
+    }
+
+    #[test]
+    fn efer_bits_without_a_cpuid_dependency_pass_an_empty_guest_cpuid() {
+        let dependent = EFER_FEATURES
+            .iter()
+            .fold(0u64, |bits, &(efer_bit, ..)| bits | (1 << efer_bit));
+        assert!(validate_efer(!dependent, &CpuidModel::default()).is_ok());
+        let long_mode = CpuidModel {
+            entries: vec![CpuidEntry {
+                leaf: 0x8000_0001,
+                edx: 1 << 29,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_efer((1 << 8) | (1 << 10) | 1, &long_mode).is_ok());
+        assert!(matches!(
+            validate_efer((1 << 8) | (1 << 10) | (1 << 11), &long_mode),
+            Err(BackendError::EferFeatureAbsent { field: "NXE", .. })
+        ));
     }
 }

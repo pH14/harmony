@@ -57,10 +57,21 @@ fn new_backend_or_explain() -> KvmBackend {
     })
 }
 
+fn long_mode_cpuid() -> CpuidModel {
+    CpuidModel {
+        entries: vec![CpuidEntry {
+            leaf: 0x8000_0001,
+            edx: 1 << 29,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
 fn configure(backend: &mut KvmBackend) {
     backend
         .set_policy(&X86Policy {
-            cpuid: CpuidModel::default(),
+            cpuid: long_mode_cpuid(),
             msr_filter: MsrFilter {
                 allow_inkernel: vec![MsrRange {
                     base: 0x174,
@@ -1023,7 +1034,7 @@ fn save_restore_round_trips_on_real_kvm() {
     let mut aliases = new_backend_or_explain();
     aliases
         .set_policy(&X86Policy {
-            cpuid: CpuidModel::default(),
+            cpuid: long_mode_cpuid(),
             msr_filter: MsrFilter {
                 allow_inkernel: vec![
                     MsrRange {
@@ -1078,6 +1089,56 @@ fn save_restore_round_trips_on_real_kvm() {
         assert_eq!(after.sregs, baseline.sregs, "{index:#x} changed sregs");
         assert_eq!(after.msrs, baseline.msrs, "{index:#x} changed MSRs");
     }
+}
+
+#[test]
+#[ignore = "live KVM; run on the determinism box with --ignored"]
+fn efer_restore_requires_guest_cpuid_features_before_mutation() {
+    let mut mem = GuestMem::new(0x10000);
+    let mut backend = new_backend_or_explain();
+    // SAFETY: guest RAM is page-aligned, remains allocated until after the backend is dropped, and no host slice aliases it while the guest runs.
+    unsafe { backend.map_memory(Gpa(0), mem.as_mut_slice()) }.expect("map_memory");
+    backend
+        .set_policy(&X86Policy {
+            cpuid: CpuidModel::default(),
+            msr_filter: MsrFilter {
+                allow_inkernel: vec![MsrRange {
+                    base: 0x174,
+                    count: 3,
+                }],
+            },
+        })
+        .expect("set policy without extended features");
+    let baseline = backend.save().expect("save baseline");
+
+    for (efer, field, bit) in [(1 << 8, "LME", 29), (1 << 11, "NXE", 20)] {
+        let mut invalid = baseline.clone();
+        invalid.regs.rax ^= 1;
+        invalid.sregs.efer = efer;
+        for result in [
+            backend.validate_restore_state(&invalid),
+            backend.restore(&invalid),
+        ] {
+            match result {
+                Err(BackendError::EferFeatureAbsent {
+                    field: rejected,
+                    leaf: 0x8000_0001,
+                    register: "edx",
+                    bit: missing,
+                }) => assert_eq!((rejected, missing), (field, bit)),
+                other => panic!("EFER.{field} without its CPUID feature: {other:?}"),
+            }
+        }
+        assert_eq!(backend.save().expect("save after rejection"), baseline);
+    }
+
+    configure(&mut backend);
+    let mut valid = baseline.clone();
+    valid.sregs.efer = 1 << 8;
+    backend
+        .restore(&valid)
+        .expect("restore EFER.LME once CPUID advertises LM");
+    assert_eq!(backend.save().expect("save EFER.LME").sregs.efer, 1 << 8);
 }
 
 #[test]
@@ -1877,7 +1938,19 @@ fn nonnested_failed_restore_poisoned_after_partial_mutation() {
     backend
         .validate_restore_state(&invalid)
         .expect("debug-register ioctl failure is after shape preflight");
-    assert!(backend.restore(&invalid).is_err());
+    let error = backend
+        .restore(&invalid)
+        .expect_err("KVM rejects nonzero debug-register flags");
+    assert!(
+        matches!(
+            &error,
+            BackendError::KvmIoctl {
+                ioctl: "KVM_SET_DEBUGREGS",
+                source,
+            } if source.kind() == std::io::ErrorKind::InvalidInput
+        ),
+        "{error}"
+    );
     assert!(matches!(
         backend.save(),
         Err(BackendError::Internal("backend state mutation failed"))

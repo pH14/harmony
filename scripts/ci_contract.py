@@ -387,6 +387,7 @@ CONSONANCE_CHECKS = Workflow(
                           "vmm-core:arm64_executable_restore",
                           "vmm-core:x86_kvm_pcide_preflight"),
             ignored_tests=("vmm-backend::kvm_smoke save_restore_round_trips_on_real_kvm",
+                           "vmm-backend::kvm_smoke efer_restore_requires_guest_cpuid_features_before_mutation",
                            "vmm-backend::kvm_smoke sysenter_restore_rejects_values_kvm_cannot_preserve",
                            "vmm-backend::kvm_smoke cr8_restore_rejects_out_of_range_priority_before_mutation",
                            "vmm-backend::kvm_smoke rflags_restore_rejects_nonarchitectural_bits_before_mutation",
