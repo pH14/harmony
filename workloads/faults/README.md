@@ -1111,17 +1111,23 @@ and confirms that violation as it does any finding, whose input ends with the
 phase's actions, the job's `execution_work` includes the phase's ticks, and no
 phase action becomes an archive entry. A violation that does not recur when the actions are applied
 again ends the run with an error. Each job appends one JSON line to `PATH` with
-the path and suffix lengths, the job's execution work, the event-kill armed bits
-at the suffix's end, the nodes restarted, the ticks to ready and to the
-comparison, the phase's actions and ticks, the fault-free check count at the
-job's start, after the suffix and after the phase, and the outcome. Every line
+the path and suffix lengths, the event-kill armed bits at the suffix's end, the
+nodes restarted, the ticks to ready and to the comparison, the phase's actions
+and ticks, the fault-free check count at the job's start, after the suffix and
+after the phase, and the outcome. The line is written when the job ends, so its
+`execution_work` is the job's `execution_work` in the stream, including the
+phase's actions applied again after a violation; `settle_ticks` counts the
+phase's own run, which the target rewinds and neither figure includes. Every line
 whose outcome is not `compared` also carries the full input as `actions`, so the
 line alone, saved as a file, is an input for `harmony debug`: the path with the
 phase's actions, the path alone for a skipped job, and in either case through
 the action that hung when one did. A job
 that hung, ended terminal, was cancelled or reached its objective gets a line
-with a `skipped:` outcome and no phase. A resumed run replays its recorded jobs
-and appends their lines again.
+with a `skipped:` outcome and no phase. Every job a worker runs writes its
+line, including a job the search drops when it stops, which the stream records
+with `event` `cancel` instead of as a job, so the file can hold more lines than
+the stream has job lines. A resumed run replays its recorded jobs and appends
+their lines again.
 
 ## macOS
 

@@ -772,18 +772,21 @@ pub(crate) fn execute_job(
         match skip {
             Some(skip) => settle::skipped(target, policy, settle_start, suffix_actions, skip),
             None => {
-                let settled = settle::settle_execution(
+                let (record, settled) = settle::settle_execution(
                     run,
                     target,
                     &stop,
                     policy,
                     settle_start,
                     suffix_actions,
-                )?;
-                if let Some(settled) = settled
-                    && let Some(attempted) =
-                        apply_settled(run, target, &mut steps, &settled, &stop)?
-                {
+                );
+                let applied = match settled {
+                    Ok(Some(settled)) => apply_settled(run, target, &mut steps, &settled, &stop),
+                    Ok(None) => Ok(None),
+                    Err(error) => Err(error),
+                };
+                settle::write(target, policy, settle_start, record);
+                if let Some(attempted) = applied? {
                     return Ok(hung_job(&attempted));
                 }
             }
