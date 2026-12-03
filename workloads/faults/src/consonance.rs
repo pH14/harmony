@@ -5638,6 +5638,7 @@ mod tests {
                 record: directory.path().join(format!("{doomed}.jsonl")),
                 heal: None,
             };
+            let work_before = target.execution_ticks();
             let result = crate::campaign::execute_job(
                 &crate::campaign::fixture_run(),
                 &mut target,
@@ -5659,6 +5660,10 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(&policy.record).unwrap()).unwrap();
             assert_eq!(record["outcome"], outcome);
             assert_eq!(record["settle_actions"], u64::from(!doomed));
+            assert_eq!(
+                record["execution_work"],
+                target.execution_ticks() - work_before
+            );
         }
     }
 
@@ -5700,6 +5705,7 @@ mod tests {
             record: directory.path().join("settle.jsonl"),
             heal: None,
         };
+        let work_before = target.execution_ticks();
         let result = crate::campaign::execute_job(
             &crate::campaign::fixture_run(),
             &mut target,
@@ -5712,6 +5718,7 @@ mod tests {
             Some(&policy),
         )
         .unwrap();
+        let execution_work = target.execution_ticks() - work_before;
         LIVE.with(|slot| slot.borrow_mut().take());
         let record: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&policy.record).unwrap()).unwrap();
@@ -5724,6 +5731,8 @@ mod tests {
         assert_eq!(record["settle_actions"], waits + 1);
         assert_eq!(record["settle_ticks"], end + waits * wait);
         assert!(waits * wait > 3_000);
+        assert_eq!(record["execution_work"], execution_work);
+        assert_eq!(execution_work, 1 + end + waits * wait);
         assert_eq!(result.actions.len(), 2 + waits as usize);
         assert!(result.actions.last().unwrap().outcome.objective_reached);
     }
