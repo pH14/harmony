@@ -80,7 +80,7 @@ const HOST_FAILURE_POLICY_FIELD: &str = "host_failure_policy";
 const HOST_FAILURE_POLICY: &str = "host_incomplete_v3";
 const IMAGE_FIELD: &str = "image";
 const ACTION_FORMAT_FIELD: &str = "action_format";
-const ACTION_FORMAT: &str = "fault-action-duration-coverage-v9-fail-once-power-loss";
+const ACTION_FORMAT: &str = "fault-action-duration-coverage-v8-disk-fail-once";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FaultCampaignRun {
@@ -3397,7 +3397,6 @@ mod tests {
             "fault-action-duration-coverage-v4",
             "fault-action-duration-coverage-v6-guest-choices",
             "fault-action-duration-coverage-v7-parked-pause",
-            "fault-action-duration-coverage-v8-disk-fail-once",
         ] {
             older.insert(ACTION_FORMAT_FIELD.to_owned(), legacy.to_owned());
             assert!(game.resolve_recorded(&older).is_err());

@@ -240,7 +240,7 @@ timing:
 | `DiskError(node, ticks)` | every read, write and flush on the node's disk fails with `EIO` for the window; drawn only for a node with a `disk` line |
 | `DiskStall(node, ticks)` | every request to the node's disk waits until the window closes; drawn only for a node with a `disk` line |
 | `DiskCorrupt(node, ticks)` | the node is killed, one bit flips in a block it wrote since its disk was last cut, and it comes back after a quarter of the window, as in `Restart`; drawn only for a node whose `disk` line has the `checksummed` flag |
-| `DiskFailOnce(node, ticks)` | from the window's start, the node's disk passes the first K requests of one class, fails the next with `EIO` and passes every later one, with the class and K set by the action's `choice`; the page cache stays as it was, and the node keeps running; in the power-loss form (ours), set by one bit of the `choice`, the node then runs for a gap and loses power for `ticks`, as in `PowerLoss`, all inside the action; drawn only for a node with a `disk` line |
+| `DiskFailOnce(node, ticks)` | from the window's start, the node's disk passes the first K requests of one class, fails the next with `EIO` and passes every later one, with the class and K set by the action's `choice`; the page cache stays as it was, and the node keeps running; drawn only for a node with a `disk` line |
 | `Pause(node, ticks)` | the node is stopped for the window, then continued; a role pause's window starts with the role lead |
 | `PauseParked(node, edges, hold, ticks, target)` | a parked pause (ours): the node is stopped for `ticks`, and from the resume a park counts for another `ticks`, so the action's window is twice `ticks`, plus the role lead for a role pause; the park counts one per edge from the resume, so the thread whose `edges`-th counted edge after the resume comes is held for the hold, with the optional target as in `EventPark`; never drawn on its own, only in place of a `Pause` under `resume_park` |
 | `Restart(node, ticks)` | the node is killed and comes back after a quarter of the window, at least one tick |
@@ -254,8 +254,6 @@ with every such node running or starting. The hold is
 the action's duration, which the adaptive duration policy draws. The package
 installs a kill as a process restart window over the whole action window, and
 a power loss as a power-loss window plus a restart window over the same span.
-A `DiskFailOnce` in its power-loss form installs the same two windows over the
-last part of its own action, after its fail-once window and gap.
 Two adjacent kills of one node join into one longer hold.
 
 With the `hold_hooks` option, a network cut is the exception: it can stay in
@@ -470,8 +468,7 @@ action's key, so two choices never share a cached snapshot. A choice of zero
 keeps the unmixed seed. A power-loss action also uses its choice to pick how
 many unflushed writes each disk keeps; a choice of zero keeps none. A
 `DiskCorrupt` action uses its choice to pick the write, byte and bit it
-corrupts. A `DiskFailOnce` action uses its choice to pick the class and K,
-whether a power loss follows, and the gap before it, as
+corrupts. A `DiskFailOnce` action uses its choice to pick the class and K, as
 [Failing one disk request](#failing-one-disk-request) describes. The guest kernel's `getrandom` state is restored with
 the snapshot and is not reseeded, so decisions drawn from it repeat across
 continuations.
@@ -682,35 +679,6 @@ otherwise equal state after a window that failed nothing. They are written
 only when they pass, so a run without them reports nothing under
 `never_satisfied`.
 
-The disagreement between the page cache and the disk shows only when the node
-loses its cache after it has built on it, so half of the drawn `DiskFailOnce`
-actions take a power-loss form (ours): fail once, run on, then lose power, all
-inside the one action. Bit 59
-of the `choice` selects the form, and bits 56 to 58 hold an exponent j from 0
-through 7 for a gap of 64 · 2^j ticks, from 0.64 s through 81.92 s, each
-exponent equally likely. `DiskFailure::from_choice` reads none of these bits,
-so the class and K are those of the plain form with the same choice. The
-fail-once window lasts the action's `ticks`; the node then runs for the gap
-with no window open; then a power-loss window and a restart window, each
-lasting `ticks`, take the node down, keep a prefix of its unflushed writes
-chosen by the action's `choice` as `PowerLoss` does, and start it again when
-the action ends. The action lasts 2 · `ticks` + gap, and its planned cost, the
-guest ticks a job counts, the next action's start and the shrink cost all use
-that length, while the duration the search drew and reads back from the
-action stays `ticks`. The table leaves at least 64 ticks before the power loss
-opens, so the two never meet in one supervisor step, even when one poll
-catches up over the whole action. The table's report therefore arms the
-failed-request excuse as in the plain form: a node exit in the gap is excused
-and written as `disk: a node exited after a fail-once request failed` with
-`inside_window` false, and the power loss ends the excuse when it drops the
-page cache. A search whose `exclude_faults` lists `power_loss` draws only the
-plain form, since the draw clears the form's bit, and one that lists
-`disk_fail_once` draws neither. Shrinking offers the plain form, the same
-action with that bit cleared, as a simpler action. The explanation tables
-describe the form as `fail the 1st plain write on n2's disk within 0.64 s,
-then after 2.56 s cut power to n2 for 0.64 s (unflushed writes lost)`, and
-count it among the faults that cut power.
-
 [`tests/disk-fail-once`](tests/disk-fail-once) runs the fault with one node, a
 16 MiB disk and no database. Its node program writes pattern A to a page of a
 file on the disk and calls `fsync`, waits for a hook, writes pattern B over
@@ -723,11 +691,6 @@ inode's new modification time. `write.json` fails the first plain write in
 the window and `flush.json` the first flush, both after hook 1, and
 `commit.json` fails the first flush after hook 2, which is the jbd2 commit
 block. Each ends with a `PowerLoss` of the node that keeps no unflushed write.
-`then-power-loss.json` fails the first plain write after hook 1 in the
-power-loss form, with a 300-tick window and a 256-tick gap. Its power loss
-keeps the prefix of unflushed writes its choice picks, and the failed write of
-B never reached the disk, so it ends as `write.json` does, with the power loss
-inside the action.
 With the write class, the first sync fails with `EIO`, the read returns
 pattern B from the page cache, `fdatasync` succeeds, and after the power loss
 the disk holds pattern A. With the flush class, the write of B reaches the
@@ -752,11 +715,7 @@ built with `go-env.sh`, and the image is the runtime's musl root, which holds
 replays each input twice with `harmony debug run --repeat 2`, and runs
 `check.py`, which requires these messages, one supervisor line naming the
 failed request of the expected class and the expected number of remounts in
-each replay, one power loss of the node in the expected step and after the
-failed request, and the same lines, messages and state hash in both replays.
-For `then-power-loss.json` it also requires the failed request and the power
-loss in the step of the `DiskFailOnce` action, and that step to last the
-window, the gap and the power loss, 8.56 s, within 0.05 s. It needs KVM and
+each replay, and the same lines and messages in both replays. It needs KVM and
 a guest kernel and initramfs built from the same tree, so CI does not run it.
 
 ## Execution
@@ -1538,7 +1497,7 @@ KVM history cannot be replaced by an empty commitment. UML carries no ordered
 normalized-event commitment and remains uncertified for whole state.
 
 The VM stream and snapshot formats are v16 and v13, and the UML formats v13 and v9. The action policy
-is `fault-action-duration-coverage-v9-fail-once-power-loss`; older contracts are refused.
+is `fault-action-duration-coverage-v8-disk-fail-once`; older contracts are refused.
 
 Restoring a source snapshot compares its independently captured receipt and
 reconstructs the SDK observation before using that saved observation, including
@@ -1868,9 +1827,8 @@ bug counts only when its observation reports one of them, and an empty set
 [`shrink`](src/shrink.rs) holds the faults shrink hooks, which the campaign
 traits call: a tape costs its
 fault count and then its ticks, a fault's simpler actions are a wait of the same
-length (keeping its `choice` and coverage quantum), then, for a `DiskFailOnce`
-in its power-loss form, its plain form, and then the same fault for half its
-ticks, a wait's is a wait for half its ticks, and the lower bound is
+length (keeping its `choice` and coverage quantum) and then the same fault for
+half its ticks, a wait's is a wait for half its ticks, and the lower bound is
 zero. It sets `primary_shortcuts`, so shortcut windows cover only the faults,
 turns `ordinary` off, so every job is a shortcut or a continuation, sets
 `shortcut_snapshots`, so a shortcut's steps enter the archive, sets

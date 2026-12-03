@@ -280,13 +280,10 @@ pub fn sample_profiled_action(
         rand,
         std::num::NonZeroU64::new(u64::from(u16::MAX)).unwrap(),
     );
-    let action = FaultAction::new(action, NonZeroU16::new(u16::try_from(quantum)?).unwrap())
-        .with_choice(rand.next_u64());
-    Ok(if vocabulary.draws(FaultKind::PowerLoss) {
-        action
-    } else {
-        action.without_power_loss()
-    })
+    Ok(
+        FaultAction::new(action, NonZeroU16::new(u16::try_from(quantum)?).unwrap())
+            .with_choice(rand.next_u64()),
+    )
 }
 
 const PARK_EDGE_EXPONENTS: u32 = 14;
@@ -988,54 +985,6 @@ mod tests {
         };
         assert!(failed(Vec::new()).is_empty());
         assert_eq!(failed(vec![0, 2]), BTreeSet::from([0, 2]));
-    }
-
-    #[test]
-    fn half_the_drawn_fail_once_actions_end_in_a_power_loss_unless_power_loss_is_excluded() {
-        let full = FaultVocabulary::new(3, Vec::new())
-            .and_then(|vocabulary| vocabulary.with_disks(vec![0, 2]))
-            .expect("vocabulary");
-        let forms = |vocabulary: &FaultVocabulary| {
-            let mut rand = RomuDuoJrRand::with_seed(31);
-            let mut gaps = BTreeSet::new();
-            let (mut plain, mut compound) = (0_u32, 0_u32);
-            for _ in 0..8_000 {
-                let action =
-                    sample_action(&mut rand, vocabulary, 0, TICKS, None).expect("draw an action");
-                if !matches!(action.operation, FaultOperation::DiskFailOnce(..)) {
-                    assert_eq!(action.power_loss_gap(), None);
-                    continue;
-                }
-                match action.power_loss_gap() {
-                    Some(gap) => {
-                        compound += 1;
-                        gaps.insert(gap);
-                    }
-                    None => plain += 1,
-                }
-            }
-            (plain, compound, gaps)
-        };
-        let (plain, compound, gaps) = forms(&full);
-        assert!(
-            plain > 200 && compound > 200,
-            "{plain} plain, {compound} compound"
-        );
-        assert!(plain.abs_diff(compound) * 5 < plain + compound);
-        assert_eq!(
-            gaps,
-            (0..8)
-                .map(|exponent| 64 << exponent)
-                .collect::<BTreeSet<u64>>()
-        );
-        let (plain, compound, _) = forms(&full.clone().excluding(&[FaultKind::PowerLoss]));
-        assert!(plain > 200);
-        assert_eq!(
-            compound, 0,
-            "no power loss reaches a search that excludes it"
-        );
-        let (plain, compound, _) = forms(&full.excluding(&[FaultKind::DiskFailOnce]));
-        assert_eq!((plain, compound), (0, 0));
     }
 
     #[test]

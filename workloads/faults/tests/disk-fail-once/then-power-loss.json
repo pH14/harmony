@@ -1,6 +1,0 @@
-[
-  {"operation": {"Wait": 500}, "coverage_quantum": 1024, "choice": 0},
-  {"operation": {"Hook": [1, 10]}, "coverage_quantum": 1024, "choice": 0},
-  {"operation": {"DiskFailOnce": [0, 300]}, "coverage_quantum": 1024, "choice": 720575940379279360},
-  {"operation": {"Wait": 500}, "coverage_quantum": 1024, "choice": 0}
-]

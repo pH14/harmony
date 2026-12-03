@@ -28,9 +28,6 @@ pub fn simpler_fault_actions(action: &FaultAction) -> Vec<FaultAction> {
             ..*action
         });
     }
-    if action.power_loss_gap().is_some() {
-        simpler.push(action.without_power_loss());
-    }
     if let Some(half) = u16::try_from(action.ticks() / 2)
         .ok()
         .and_then(NonZeroU16::new)
@@ -138,39 +135,6 @@ mod tests {
             vec![
                 action(FaultOperation::Pause(2, ticks(32_768))),
                 parked(ticks(16_384)),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_fail_once_then_power_loss_becomes_a_wait_then_the_plain_fail_once_then_half_as_long() {
-        let choice =
-            crate::target::FAIL_ONCE_POWER_LOSS_BIT | 1 << crate::target::FAIL_ONCE_GAP_SHIFT;
-        let compound = |duration| {
-            FaultAction::new(FaultOperation::DiskFailOnce(1, duration), ticks(8))
-                .with_choice(choice)
-        };
-        let plain = FaultAction::new(FaultOperation::DiskFailOnce(1, ticks(64)), ticks(8))
-            .with_choice(choice & !crate::target::FAIL_ONCE_POWER_LOSS_BIT);
-        assert_eq!(
-            fault_cost(&compound(ticks(64))),
-            ShrinkCost::new(1, 64 + 128 + 64)
-        );
-        assert_eq!(
-            simpler_fault_actions(&compound(ticks(64))),
-            vec![
-                FaultAction::new(FaultOperation::Wait(ticks(256)), ticks(8)).with_choice(choice),
-                plain,
-                compound(ticks(32)),
-            ]
-        );
-        assert!(fault_cost(&plain) < fault_cost(&compound(ticks(64))));
-        assert_eq!(
-            simpler_fault_actions(&plain),
-            vec![
-                FaultAction::new(FaultOperation::Wait(ticks(64)), ticks(8))
-                    .with_choice(plain.choice),
-                plain.with_ticks(ticks(32)),
             ]
         );
     }
