@@ -22,10 +22,6 @@ pub const SUPERVISOR_TICK_MICROS: u64 = SUPERVISOR_TICK_NANOS / 1_000;
 pub const ROLE_LEAD_TICKS: u64 = 128;
 const RESTART_DOWN_DIVISOR: u64 = 4;
 const HOOK_HOLD_CHOICE_SHIFT: u32 = 62;
-pub const FAIL_ONCE_POWER_LOSS_BIT: u64 = 1 << 59;
-pub const FAIL_ONCE_GAP_SHIFT: u32 = 56;
-pub const FAIL_ONCE_GAP_EXPONENTS: u64 = 0b111;
-pub const FAIL_ONCE_GAP_UNIT_TICKS: u64 = 64;
 const NOMINAL_COVERAGE_QUANTUM: NonZeroU16 = NonZeroU16::new(1024).unwrap();
 const NS_SHIFT: u32 = 24;
 const JSON_EVENT_ID: u32 = 0;
@@ -517,37 +513,6 @@ impl FaultAction {
     }
 
     #[must_use]
-    pub fn power_loss_gap(&self) -> Option<u64> {
-        match self.operation {
-            FaultOperation::DiskFailOnce(..) if self.choice & FAIL_ONCE_POWER_LOSS_BIT != 0 => {
-                Some(
-                    FAIL_ONCE_GAP_UNIT_TICKS
-                        << ((self.choice >> FAIL_ONCE_GAP_SHIFT) & FAIL_ONCE_GAP_EXPONENTS),
-                )
-            }
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn without_power_loss(self) -> Self {
-        match self.operation {
-            FaultOperation::DiskFailOnce(..) => {
-                self.with_choice(self.choice & !FAIL_ONCE_POWER_LOSS_BIT)
-            }
-            _ => self,
-        }
-    }
-
-    #[must_use]
-    pub fn cuts_power(&self) -> bool {
-        matches!(
-            self.operation,
-            FaultOperation::PowerLoss(..) | FaultOperation::PowerLossAll(_)
-        ) || self.power_loss_gap().is_some()
-    }
-
-    #[must_use]
     pub fn is_fault(&self) -> bool {
         !matches!(self.operation, FaultOperation::Wait(_))
     }
@@ -727,9 +692,8 @@ impl ActionWindows {
 
 #[must_use]
 pub fn action_ticks(action: &FaultAction) -> u64 {
-    let ticks = match (action.operation, action.power_loss_gap()) {
-        (FaultOperation::PauseParked { ticks, .. }, _) => u64::from(ticks.get()) * 2,
-        (_, Some(gap)) => action.ticks() * 2 + gap,
+    let ticks = match action.operation {
+        FaultOperation::PauseParked { ticks, .. } => u64::from(ticks.get()) * 2,
         _ => action.ticks(),
     };
     ticks.saturating_add(role_lead_ticks(&action.operation))
@@ -840,8 +804,37 @@ fn action_delta(action: FaultAction, window: (u64, u64), hold_hooks: bool) -> Ac
                 (start, end),
             )],
         },
-        FaultOperation::PowerLoss(node, _) => power_loss_delta(node, action.choice, window),
-        FaultOperation::PowerLossAll(_) => power_loss_delta(EVERY_NODE, action.choice, window),
+        FaultOperation::PowerLoss(node, _) => ActionDelta {
+            standing: vec![
+                standing(process_target(node, &Fault::ProcRestart), (start, end)),
+                standing(
+                    process_target(
+                        node,
+                        &Fault::ProcPowerLoss {
+                            choice: action.choice,
+                        },
+                    ),
+                    (start, end),
+                ),
+            ],
+        },
+        FaultOperation::PowerLossAll(_) => ActionDelta {
+            standing: vec![
+                standing(
+                    process_target(EVERY_NODE, &Fault::ProcRestart),
+                    (start, end),
+                ),
+                standing(
+                    process_target(
+                        EVERY_NODE,
+                        &Fault::ProcPowerLoss {
+                            choice: action.choice,
+                        },
+                    ),
+                    (start, end),
+                ),
+            ],
+        },
         FaultOperation::DiskError(node, _) => ActionDelta {
             standing: vec![standing(
                 process_target(node, &Fault::ProcDiskError),
@@ -865,30 +858,17 @@ fn action_delta(action: FaultAction, window: (u64, u64), hold_hooks: bool) -> Ac
                 (start, restart_end(start, horizon)),
             )],
         },
-        FaultOperation::DiskFailOnce(node, ticks) => {
-            let fail_once = process_target(
-                node,
-                &Fault::ProcDiskFailOnce {
-                    choice: action.choice,
-                },
-            );
-            match action.power_loss_gap() {
-                None => ActionDelta {
-                    standing: vec![standing(fail_once, (start, end))],
-                },
-                Some(gap) => {
-                    let close = start
-                        .saturating_add(u64::from(ticks.get()) * SUPERVISOR_TICK_NANOS)
-                        .min(end);
-                    let cut = close.saturating_add(gap * SUPERVISOR_TICK_NANOS).min(end);
-                    let mut delta = power_loss_delta(node, action.choice, (cut, end));
-                    delta
-                        .standing
-                        .insert(0, standing(fail_once, (start, close)));
-                    delta
-                }
-            }
-        }
+        FaultOperation::DiskFailOnce(node, _) => ActionDelta {
+            standing: vec![standing(
+                process_target(
+                    node,
+                    &Fault::ProcDiskFailOnce {
+                        choice: action.choice,
+                    },
+                ),
+                (start, end),
+            )],
+        },
         FaultOperation::Pause(node, _) => ActionDelta {
             standing: vec![standing(
                 process_target(node, &Fault::ProcPause(Span(horizon - lead))),
@@ -932,18 +912,6 @@ fn action_delta(action: FaultAction, window: (u64, u64), hold_hooks: bool) -> Ac
                 (start, end),
             )],
         },
-    }
-}
-
-fn power_loss_delta(node: u16, choice: u64, window: (u64, u64)) -> ActionDelta {
-    ActionDelta {
-        standing: vec![
-            standing(process_target(node, &Fault::ProcRestart), window),
-            standing(
-                process_target(node, &Fault::ProcPowerLoss { choice }),
-                window,
-            ),
-        ],
     }
 }
 
@@ -2601,182 +2569,6 @@ mod tests {
         ]
         .map(|operation| operation.key_bytes());
         assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
-    }
-
-    fn then_power_loss(exponent: u64) -> u64 {
-        FAIL_ONCE_POWER_LOSS_BIT | exponent << FAIL_ONCE_GAP_SHIFT
-    }
-
-    #[test]
-    fn one_bit_picks_the_power_loss_form_and_three_more_pick_a_gap_of_64_to_8192_ticks() {
-        let fail_once = |choice| {
-            FaultAction::from(FaultOperation::DiskFailOnce(1, ticks(50))).with_choice(choice)
-        };
-        assert_eq!(fail_once(0).power_loss_gap(), None);
-        assert_eq!(
-            fail_once(!FAIL_ONCE_POWER_LOSS_BIT).power_loss_gap(),
-            None,
-            "every other bit leaves the plain form"
-        );
-        assert_eq!(
-            (0..=FAIL_ONCE_GAP_EXPONENTS)
-                .map(|exponent| fail_once(then_power_loss(exponent)).power_loss_gap())
-                .collect::<Vec<_>>(),
-            [64, 128, 256, 512, 1024, 2048, 4096, 8192].map(Some)
-        );
-        assert_eq!(fail_once(u64::MAX).power_loss_gap(), Some(8192));
-        for choice in [
-            0,
-            5,
-            1 << 60 | 3,
-            process_proto::DiskFailure::FLUSH_BIT | 7 << 60 | 0x7f,
-        ] {
-            for exponent in 0..=FAIL_ONCE_GAP_EXPONENTS {
-                assert_eq!(
-                    process_proto::DiskFailure::from_choice(choice | then_power_loss(exponent)),
-                    process_proto::DiskFailure::from_choice(choice),
-                    "the form and gap leave the class and K of {choice:#x}"
-                );
-                let action = fail_once(choice | then_power_loss(exponent));
-                assert_eq!(action.without_power_loss().power_loss_gap(), None);
-                assert_eq!(
-                    action.without_power_loss().choice,
-                    (choice | then_power_loss(exponent)) & !FAIL_ONCE_POWER_LOSS_BIT
-                );
-            }
-        }
-        for operation in [
-            FaultOperation::PowerLoss(1, ticks(50)),
-            FaultOperation::DiskError(1, ticks(50)),
-            FaultOperation::Wait(ticks(50)),
-        ] {
-            let action = FaultAction::from(operation).with_choice(u64::MAX);
-            assert_eq!(action.power_loss_gap(), None);
-            assert_eq!(action.without_power_loss(), action);
-            assert_eq!(action_ticks(&action), 50);
-        }
-        assert!(fail_once(then_power_loss(0)).cuts_power());
-        assert!(!fail_once(0).cuts_power());
-        assert!(FaultAction::from(FaultOperation::PowerLoss(1, ticks(5))).cuts_power());
-        assert!(FaultAction::from(FaultOperation::PowerLossAll(ticks(5))).cuts_power());
-        assert!(!FaultAction::from(FaultOperation::Kill(1, ticks(5))).cuts_power());
-    }
-
-    #[test]
-    fn a_fail_once_then_power_loss_lasts_its_window_its_gap_and_its_power_loss() {
-        for duration in [1, 7, 50, 1024, u16::MAX] {
-            for exponent in 0..=FAIL_ONCE_GAP_EXPONENTS {
-                let gap = FAIL_ONCE_GAP_UNIT_TICKS << exponent;
-                let action = FaultAction::from(FaultOperation::DiskFailOnce(1, ticks(duration)))
-                    .with_choice(then_power_loss(exponent) | 3);
-                let d = u64::from(duration);
-                assert_eq!(action.ticks(), d, "the drawn duration stays the window's");
-                assert_eq!(action_ticks(&action), 2 * d + gap);
-                let after = FaultAction::from(FaultOperation::Wait(ticks(9)));
-                let actions = [action, after];
-                let (start, end) = WINDOWS.window(&actions, 0).unwrap();
-                assert_eq!((start, end), (ROOT, ROOT + (2 * d + gap) * TICK));
-                assert_eq!(WINDOWS.window(&actions, 1).unwrap(), (end, end + 9 * TICK));
-                assert_eq!(
-                    action.as_wait().map(|wait| wait.ticks()),
-                    u16::try_from(2 * d + gap).ok().map(u64::from)
-                );
-                let windows = standing_windows(WINDOWS, &[], &actions)
-                    .unwrap()
-                    .into_iter()
-                    .map(|window| {
-                        (
-                            decode_process_target(&window.target),
-                            window.start,
-                            window.end,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let close = ROOT + d * TICK;
-                let cut = close + gap * TICK;
-                assert_eq!(
-                    windows,
-                    [
-                        (
-                            Some((
-                                1,
-                                Fault::ProcDiskFailOnce {
-                                    choice: action.choice
-                                }
-                            )),
-                            ROOT,
-                            close
-                        ),
-                        (Some((1, Fault::ProcRestart)), cut, end),
-                        (
-                            Some((
-                                1,
-                                Fault::ProcPowerLoss {
-                                    choice: action.choice
-                                }
-                            )),
-                            cut,
-                            end
-                        ),
-                    ]
-                );
-                assert_eq!(
-                    end - cut,
-                    d * TICK,
-                    "the power loss holds the node down for d"
-                );
-                assert!(
-                    close < cut,
-                    "the fail-once table leaves {gap} ticks before the power loss can open"
-                );
-                let plain = action.without_power_loss();
-                assert_eq!(action_ticks(&plain), d);
-                assert_eq!(
-                    WINDOWS.delta(plain, (ROOT, ROOT + d * TICK)).standing.len(),
-                    1
-                );
-            }
-        }
-    }
-
-    fn power_losses_meeting_a_table(actions: &[FaultAction]) -> Vec<u64> {
-        let windows = standing_windows(WINDOWS, &[], actions)
-            .unwrap()
-            .into_iter()
-            .filter_map(|window| {
-                decode_process_target(&window.target)
-                    .map(|(_, fault)| (fault, window.start, window.end))
-            })
-            .collect::<Vec<_>>();
-        windows
-            .iter()
-            .filter(|(fault, ..)| matches!(fault, Fault::ProcPowerLoss { .. }))
-            .map(|&(_, cut, _)| cut)
-            .filter(|&cut| {
-                windows.iter().any(|(fault, start, end)| {
-                    matches!(fault, Fault::ProcDiskFailOnce { .. }) && *start <= cut && cut <= *end
-                })
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_power_loss_of_a_fail_once_action_opens_only_after_its_table_has_left() {
-        let compound = |duration| {
-            FaultAction::from(FaultOperation::DiskFailOnce(0, ticks(duration)))
-                .with_choice(then_power_loss(0))
-        };
-        let wait = FaultAction::from(FaultOperation::Wait(ticks(4)));
-        let power_loss = FaultAction::from(FaultOperation::PowerLoss(0, ticks(2)));
-        assert!(
-            power_losses_meeting_a_table(&[compound(3), power_loss, compound(1), wait]).is_empty()
-        );
-        let plain = compound(3).without_power_loss();
-        assert_eq!(
-            power_losses_meeting_a_table(&[plain, power_loss]),
-            [ROOT + 3 * TICK],
-            "a plain fail-once followed by a power loss closes its table in the step the power loss opens"
-        );
     }
 
     #[test]
