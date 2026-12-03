@@ -30,6 +30,16 @@ pub enum BackendError {
     #[error("invalid vcpu state for restore")]
     InvalidState,
 
+    #[error(
+        "restore sets EFER.{field}, but the installed guest CPUID clears {leaf:#010x} {register}[{bit}]"
+    )]
+    EferFeatureAbsent {
+        field: &'static str,
+        leaf: u32,
+        register: &'static str,
+        bit: u32,
+    },
+
     #[error("non-init MXCSR without SSE xstate presence is not portable across KVM hosts")]
     NonportableXsaveMxcsr,
 
@@ -75,6 +85,12 @@ pub enum BackendError {
 
     #[error("KVM_EXIT_FAIL_ENTRY: hardware reason {hardware_reason:#018x}, CPU {cpu}")]
     KvmEntryFailure { hardware_reason: u64, cpu: u32 },
+
+    #[error("{ioctl} failed: {source}")]
+    KvmIoctl {
+        ioctl: &'static str,
+        source: std::io::Error,
+    },
 
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
