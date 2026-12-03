@@ -23,6 +23,13 @@ pub(crate) fn kvm_err(e: kvm_ioctls::Error) -> BackendError {
     BackendError::Io(std::io::Error::from_raw_os_error(e.errno()))
 }
 
+pub(crate) fn in_ioctl(ioctl: &'static str) -> impl FnOnce(BackendError) -> BackendError {
+    move |error| match error {
+        BackendError::Io(source) => BackendError::KvmIoctl { ioctl, source },
+        other => other,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Pending {
     None,
