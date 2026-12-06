@@ -155,10 +155,14 @@ mod tests {
         for other in ["dm-0", "dm-11", "dm-", ""] {
             assert!(!unwritten_extent_reported(UNWRITTEN, other), "{other}");
         }
+        assert!(!unwritten_extent_reported(
+            "EXT4-fs (): failed to convert unwritten extents to written extents",
+            ""
+        ));
     }
 
     #[test]
-    fn the_other_real_io_lines_report_no_data_loss() {
+    fn the_other_real_io_lines_report_no_unwritten_extent() {
         for text in [
             "EXT4-fs warning (device dm-1): ext4_end_bio:368: I/O error 10 writing to inode 15 starting block 4151)",
             "Buffer I/O error on device dm-1, logical block 4151",
