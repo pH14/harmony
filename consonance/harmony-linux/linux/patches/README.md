@@ -21,6 +21,11 @@ the kernel; platform userspace interacts through the stable character-device
 interfaces. Its coverage ioctl carries one SDK coverage exchange in a single
 system call.
 
+Under either Harmony clock, `shrink_dcache_parent()` sleeps for one jiffy
+each time its walk finds children that another task is tearing down and none
+it can dispose of itself. The walk causes no exit, so without the sleep virtual
+time stops and the scheduler never runs the task that owns the teardown.
+
 ## VM series
 
 The VM series applies only to the x86 and arm64 VM kernels. Its first patch

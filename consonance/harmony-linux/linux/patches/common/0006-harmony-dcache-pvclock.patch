@@ -1,0 +1,30 @@
+Let pending dentry teardown run under Harmony virtual clocks
+
+shrink_dcache_parent() walks the children again while another task has some
+of them on its own shrink list or is killing them. Its cond_resched() switches
+to that task only after a timer tick has requested a reschedule. Under a
+Harmony virtual clock the walk causes no exit, so virtual time stops, the tick
+never arrives, and on the single vCPU the walk repeats forever.
+
+When the walk finds such entries and nothing to dispose of itself, sleep for
+one jiffy before helping. The sleep lets the task that owns the teardown run;
+if no task is runnable, the idle loop advances virtual time to the timer. The
+wait holds no dentry lock or RCU read-side section, skips no dentry, and is
+compiled out of kernels without a Harmony clock.
+
+This patch is Linux-kernel code (GPL-2.0), carried as a diff under the Harmony
+repository's designated guest-kernel patch exception.
+
+---
+--- a/fs/dcache.c
++++ b/fs/dcache.c
+@@ -1560,6 +1560,9 @@ void shrink_dcache_parent(struct dentry
+ 		cond_resched();
+ 		if (!data.found)
+ 			break;
++		if (IS_ENABLED(CONFIG_HARMONY_PVCLOCK) ||
++		    IS_ENABLED(CONFIG_HARMONY_ARM_PVCLOCK))
++			schedule_timeout_uninterruptible(1);
+ 		data.victim = NULL;
+ 		d_walk(parent, &data, select_collect2);
+ 		if (data.victim) {
