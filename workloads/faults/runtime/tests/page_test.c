@@ -87,7 +87,7 @@ static void exec_as(char *mode, int go, int done)
     _exit(3);
 }
 
-static void visit(int go, int done)
+static void visit(int go, int done, uint64_t counted)
 {
     uint64_t callbacks;
 
@@ -95,7 +95,7 @@ static void visit(int go, int done)
     assert(next_byte(go) == 'v');
     callbacks = harmony_fault_events.coverage_callbacks;
     harmony_instrumentation_event(TARGET);
-    _exit(harmony_fault_events.coverage_callbacks == callbacks + 1 ? 0 : 4);
+    _exit(harmony_fault_events.coverage_callbacks == callbacks + counted ? 0 : 4);
 }
 
 static void visit_and_report(int go, int done)
@@ -116,7 +116,7 @@ static void visit_in_child(int go, int done, int execs)
     if (child == 0) {
         if (execs)
             exec_as("visit", go, done);
-        visit(go, done);
+        visit(go, done, 1);
     }
     assert(waitpid(child, &status, 0) == child);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -748,7 +748,7 @@ int main(int argc, char **argv)
         json_fd = harmony_fault_parse_fd("PAGE_TEST_JSON_FD");
         if (strcmp(argv[1], "node") == 0)
             run_node(go, done);
-        visit(go, done);
+        visit(go, done, 0);
     }
     for (index = 0; index < sizeof(scenarios) / sizeof(scenarios[0]); index++) {
         if (argc == 2 && strcmp(argv[1], scenarios[index].name) != 0)

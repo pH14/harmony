@@ -323,8 +323,9 @@ fires a later record; a process the node forked before
 its first callback acknowledges a record and never arms it; an image the node
 `exec`s maps the page and fires the record written before the `exec`; and an
 image that a forked child `exec`s fires nothing. Each forked child exits with a
-failure status unless its callback ran, or for the stopped runtime returned
-without running. `tests/event_test.c` checks that a record whose pid word names
+failure status unless its callback ran, or returned without running in the
+stopped runtime and in the image a forked child `exec`s, which has no page and
+so never starts the runtime. `tests/event_test.c` checks that a record whose pid word names
 another process is marked seen and leaves the reply's fifth word and fired flag
 unchanged.
 
