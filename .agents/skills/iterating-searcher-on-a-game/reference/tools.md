@@ -4,7 +4,7 @@
 workload's README describes its milestones, tapes, film tool and probe. This
 file lists what the process uses and the details that cost time when missed.
 Rooted starts, milestone tapes, named milestones and `milestones.py` exist for
-Metroid, Mega Man 2 and the other games `milestones.py` lists today, and the ladder exists for Metroid only; another
+Metroid and Mega Man 2 today, and the ladder exists for Metroid only; another
 game adds them in step 1.
 
 ## Runner
@@ -77,7 +77,8 @@ game adds them in step 1.
   per place. A stopped run writes no census.
 - Film the witness and the milestone tapes with the game's film tool, and read
   bytes with its probe, both in `workloads/nes/src/bin`. `eval.py film` renders
-  every cell of a run matrix with `nes-film`.
+  each recorded run's own input with `nes-film` and lists the cells it could
+  not render.
 - A run keeps inputs only for the witness and the milestone tapes. Filming
   other archive states needs their inputs written out.
 
