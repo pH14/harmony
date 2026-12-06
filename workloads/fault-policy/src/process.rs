@@ -37,6 +37,7 @@ fn to_process_action(fault: &Fault) -> ProcessAction {
         Fault::ProcDiskError => ProcessAction::DiskError,
         Fault::ProcDiskStall(hold) => ProcessAction::DiskStall { hold_nanos: hold.0 },
         Fault::ProcDiskCorrupt { choice } => ProcessAction::DiskCorrupt { choice: *choice },
+        Fault::ProcDiskFailOnce { choice } => ProcessAction::DiskFailOnce { choice: *choice },
         Fault::ProcClock {
             offset,
             rate_ppm,
@@ -72,6 +73,7 @@ fn from_process_action(action: ProcessAction) -> Option<Fault> {
         ProcessAction::DiskError => Fault::ProcDiskError,
         ProcessAction::DiskStall { hold_nanos } => Fault::ProcDiskStall(Span(hold_nanos)),
         ProcessAction::DiskCorrupt { choice } => Fault::ProcDiskCorrupt { choice },
+        ProcessAction::DiskFailOnce { choice } => Fault::ProcDiskFailOnce { choice },
         ProcessAction::Clock {
             offset_nanos,
             rate_ppm,
@@ -119,6 +121,7 @@ mod tests {
             Fault::ProcDiskError,
             Fault::ProcDiskStall(Span(3_000_000)),
             Fault::ProcDiskCorrupt { choice: 11 },
+            Fault::ProcDiskFailOnce { choice: 13 },
             Fault::ProcClock {
                 offset: -5_000_000_000,
                 rate_ppm: crate::CLOCK_RATE_STOPPED_PPM,

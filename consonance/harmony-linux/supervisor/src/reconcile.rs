@@ -2,7 +2,7 @@
 
 use process_proto::events::ParkTarget;
 use process_proto::{
-    CLOCK_RATE_STOPPED_PPM, EVERY_NODE, ProcessAction, ProcessWindow, WireError,
+    CLOCK_RATE_STOPPED_PPM, DiskFailure, EVERY_NODE, ProcessAction, ProcessWindow, WireError,
     decode_process_windows,
 };
 
@@ -87,6 +87,7 @@ pub struct NodeActions {
     pub disk_error: bool,
     pub disk_stall: Option<StallWindow>,
     pub disk_corrupt: Option<CutWindow>,
+    pub disk_fail_once: Option<CutWindow>,
     pub clock: Option<ClockShift>,
 }
 
@@ -100,6 +101,7 @@ impl NodeActions {
             || self.disk_error
             || self.disk_stall.is_some()
             || self.disk_corrupt.is_some()
+            || self.disk_fail_once.is_some()
     }
 
     #[must_use]
@@ -109,8 +111,13 @@ impl NodeActions {
 
     #[must_use]
     pub fn disk_mode(self) -> DiskMode {
+        if self.disk_error {
+            return DiskMode::Error;
+        }
+        if let Some(window) = self.disk_fail_once {
+            return DiskMode::FailOnce(DiskFailure::from_choice(window.choice));
+        }
         match self.disk_stall {
-            _ if self.disk_error => DiskMode::Error,
             Some(window) => DiskMode::Stall {
                 hold_nanos: window.hold_nanos,
             },
@@ -174,6 +181,7 @@ impl ActiveWindows {
             | ProcessAction::DiskError
             | ProcessAction::DiskStall { .. }
             | ProcessAction::DiskCorrupt { .. }
+            | ProcessAction::DiskFailOnce { .. }
             | ProcessAction::Clock { .. } => {}
         }
         let index = match self.nodes.binary_search_by_key(&node, |entry| entry.0) {
@@ -223,6 +231,13 @@ impl ActiveWindows {
                     choice: *choice,
                 };
                 flags.disk_corrupt = first(flags.disk_corrupt, Some(window));
+            }
+            ProcessAction::DiskFailOnce { choice } => {
+                let window = CutWindow {
+                    start,
+                    choice: *choice,
+                };
+                flags.disk_fail_once = first(flags.disk_fail_once, Some(window));
             }
             ProcessAction::Clock {
                 offset_nanos,
@@ -278,6 +293,7 @@ impl ActiveWindows {
             disk_error: own.disk_error || every.disk_error,
             disk_stall: first(own.disk_stall, every.disk_stall),
             disk_corrupt: first(own.disk_corrupt, every.disk_corrupt),
+            disk_fail_once: first(own.disk_fail_once, every.disk_fail_once),
             clock: own
                 .clock
                 .or_else(|| every.clock.map(|shift| shift.for_node(node))),
@@ -326,6 +342,7 @@ impl ActiveWindows {
             pending = pending.saturating_add(u64::from(actions.disk_error));
             pending = pending.saturating_add(u64::from(actions.disk_stall.is_some()));
             pending = pending.saturating_add(u64::from(actions.disk_corrupt.is_some()));
+            pending = pending.saturating_add(u64::from(actions.disk_fail_once.is_some()));
             pending = pending.saturating_add(u64::from(actions.clock.is_some()));
         }
         let mut last_pending_node = None;
@@ -508,6 +525,40 @@ mod tests {
         assert!(!active.node(0).restarting());
         assert!(active.node(1).any());
         assert_eq!(active.pending_process_faults(&[]), 3);
+    }
+
+    #[test]
+    fn a_fail_once_window_ranks_between_an_error_and_a_stall() {
+        let mut active = ActiveWindows::new();
+        active.insert(0, &ProcessAction::DiskStall { hold_nanos: 50 }, 10);
+        let flush = DiskFailure::FLUSH_BIT | (2 << 60) | 1;
+        active.insert(0, &ProcessAction::DiskFailOnce { choice: flush }, 14);
+        active.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 16);
+        assert_eq!(
+            active.node(0).disk_fail_once,
+            Some(CutWindow {
+                start: 14,
+                choice: flush
+            })
+        );
+        assert_eq!(
+            active.node(0).disk_mode(),
+            DiskMode::FailOnce(DiskFailure {
+                class: process_proto::DiskRequestClass::Flush,
+                skip: 4
+            })
+        );
+        assert!(!active.node(0).restarting());
+        assert!(active.node(0).any());
+        assert_eq!(active.pending_process_faults(&[]), 2);
+        active.insert(EVERY_NODE, &ProcessAction::DiskError, 11);
+        assert_eq!(active.node(0).disk_mode(), DiskMode::Error);
+        let mut alone = ActiveWindows::new();
+        alone.insert(EVERY_NODE, &ProcessAction::DiskFailOnce { choice: 0 }, 3);
+        assert_eq!(
+            alone.node(2).disk_mode(),
+            DiskMode::FailOnce(DiskFailure::from_choice(0))
+        );
     }
 
     #[test]

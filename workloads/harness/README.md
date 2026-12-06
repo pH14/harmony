@@ -19,7 +19,7 @@ generic operations onto the target's client API.
 | `kit/cmd/harness-net` | node network namespaces and network fault hooks |
 | `targets/nats` | NATS JetStream image and adapter |
 | `targets/nats-kv` | NATS JetStream key-value image and adapter |
-| `targets/rqlite` | rqlite image and adapter |
+| `targets/rqlite` | rqlite image and adapter, three nodes or one |
 | `targets/etcd` | etcd image and adapter, three members or one |
 | `targets/redisraft` | Redis-Raft image and adapter |
 | `targets/consul` | Consul key-value image and adapter |
@@ -588,8 +588,8 @@ NATS_VERSION = "v2.10.23"
 
 Each node's store directory is a 128 MiB node disk (`disk` lines in the
 bundle), so `PowerLoss` and `PowerLossAll` drop the writes the node had not
-flushed, and `DiskError`, `DiskStall` and `DiskCorrupt` fail, delay or corrupt
-its disk ([node disks](../../consonance/harmony-linux/supervisor/README.md#node-disks)).
+flushed, `DiskError`, `DiskStall` and `DiskCorrupt` fail, delay or corrupt
+its disk, and `DiskFailOnce` fails one write or flush on it ([node disks](../../consonance/harmony-linux/supervisor/README.md#node-disks)).
 JetStream syncs its files every two minutes by default, so an append it
 acknowledged can be lost to a power cut on every replica. Build with
 `--build-arg NATS_SYNC=always` to add a server config with
@@ -689,7 +689,7 @@ as JSON, and exits 3 when it finds violations.
 
 ## rqlite
 
-`targets/rqlite` runs three `rqlited` nodes at 10.77.0.1-3 in `harness-net`
+`targets/rqlite` runs three `rqlited` nodes, or one in `bundle-single`, at 10.77.0.1-3 in `harness-net`
 namespaces, with HTTP ports 4001, 4003 and 4005, Raft ports 4002, 4004 and
 4006 and data under `/tmp/rqlite/<node>`. The setup script forwards the HTTP
 ports on 127.0.0.1 to the nodes, and the adapter dials 127.0.0.1. `ready`
@@ -707,6 +707,18 @@ those writes: the sum, modulo 2^52, of the FNV-1a hash modulo 2^52 of each
 value written, which the client computes and sends as a parameter. Each client
 sends to one random node with `redirect` and follows one redirect to the
 leader.
+
+`bundle-single` runs one node, n1, for the case where a node's own durability
+decides what a client keeps: a fault that damages its Raft log or database
+cannot be repaired from peers. It sets `HARNESS_RQLITE_NODES=1` on `ready`,
+`workload` and `check`, which cuts the adapter's node list, node names and
+stepdown targets to n1; the variable takes 1 or 3, is 3 when unset, and is
+refused otherwise. `node.sh` takes the node count as its fourth argument, 3 when
+absent, and passes `-bootstrap-expect` and `-join` only above one node, since
+rqlited bootstraps a lone node without either. The bundle declares n1's node
+disk and log and no network hooks. The setup script still builds the three
+`harness-net` namespaces, so n1 runs at 10.77.0.1 as in the default bundle.
+Build the image with `--build-arg HARNESS_BUNDLE=bundle-single` to select it.
 
 `bundle-forward` sets `HARNESS_RQLITE_MODE=forward` and drives the `log`
 family on table `log`. `append` inserts a row and returns its

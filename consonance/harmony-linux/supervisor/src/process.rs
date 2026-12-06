@@ -492,6 +492,48 @@ pub fn recovery_record(violation: Option<(u64, u64)>) -> String {
     ) + "\n"
 }
 
+pub const FAIL_ONCE_WRITE_ASSERTION: &str = "disk: a fail-once window failed a plain write";
+pub const FAIL_ONCE_FLUSH_ASSERTION: &str = "disk: a fail-once window failed a flush";
+pub const FAIL_ONCE_EXIT_ASSERTION: &str = "disk: a node exited after a fail-once request failed";
+
+#[must_use]
+pub fn fail_once_record(
+    node: u16,
+    class: process_proto::DiskRequestClass,
+    request: &crate::disk::FailedRequest,
+) -> String {
+    let id = match class {
+        process_proto::DiskRequestClass::Write => FAIL_ONCE_WRITE_ASSERTION,
+        process_proto::DiskRequestClass::Flush => FAIL_ONCE_FLUSH_ASSERTION,
+    };
+    sometimes_record(
+        id,
+        "fail-once window",
+        &format!(
+            r#"{{"node":{node},"ordinal":{},"operation":{},"sector":{},"sectors":{}}}"#,
+            request.ordinal,
+            json_string(&request.operation),
+            request.sector,
+            request.sectors
+        ),
+    )
+}
+
+#[must_use]
+pub fn fail_once_exit_record(node: u16, inside_window: bool) -> String {
+    sometimes_record(
+        FAIL_ONCE_EXIT_ASSERTION,
+        "fail-once exit",
+        &format!(r#"{{"node":{node},"inside_window":{inside_window}}}"#),
+    )
+}
+
+fn sometimes_record(id: &str, function: &str, details: &str) -> String {
+    format!(
+        r#"{{"antithesis_assert":{{"assert_type":"sometimes","display_type":"Sometimes","id":"{id}","message":"{id}","hit":true,"must_hit":true,"condition":true,"location":{{"file":"harmony-supervisor","function":"{function}","class":"","begin_line":0,"begin_column":0}},"details":{details}}}}}"#
+    ) + "\n"
+}
+
 pub const NODE_RECOVERY_ASSERTION: &str = "every workload node answers a pinned check read within 30 seconds after faults end or is still applying entries";
 
 #[must_use]
@@ -692,6 +734,45 @@ mod tests {
         assert!(violated.contains(r#""condition":false"#));
         assert!(violated.contains(r#""details":{"node":1,"exit":"signal 11"}"#));
         assert!(violated.contains(NODE_EXIT_ASSERTION));
+    }
+
+    #[test]
+    fn a_fail_once_record_is_a_passed_sometimes_named_by_the_class_alone() {
+        let request = crate::disk::FailedRequest {
+            ordinal: 55,
+            operation: "WRITE|\"odd\"".to_owned(),
+            sector: 2048,
+            sectors: 8,
+        };
+        let write = fail_once_record(2, process_proto::DiskRequestClass::Write, &request);
+        assert_eq!(write.matches('\n').count(), 1);
+        assert!(write.ends_with("}\n"));
+        assert!(write.contains(r#""assert_type":"sometimes""#));
+        assert!(write.contains(r#""hit":true"#));
+        assert!(write.contains(r#""condition":true"#));
+        assert!(write.contains(&format!(
+            r#""id":"{FAIL_ONCE_WRITE_ASSERTION}","message":"{FAIL_ONCE_WRITE_ASSERTION}""#
+        )));
+        assert!(write.contains(
+            r#""details":{"node":2,"ordinal":55,"operation":"WRITE|\"odd\"","sector":2048,"sectors":8}"#
+        ));
+        let flush = fail_once_record(2, process_proto::DiskRequestClass::Flush, &request);
+        assert!(flush.contains(&format!(r#""id":"{FAIL_ONCE_FLUSH_ASSERTION}""#)));
+        assert!(!flush.contains(FAIL_ONCE_WRITE_ASSERTION));
+    }
+
+    #[test]
+    fn a_fail_once_exit_record_is_a_passed_sometimes_naming_the_node() {
+        let record = fail_once_exit_record(1, true);
+        assert_eq!(record.matches('\n').count(), 1);
+        assert!(record.contains(r#""assert_type":"sometimes""#));
+        assert!(record.contains(r#""hit":true"#));
+        assert!(record.contains(r#""condition":true"#));
+        assert!(record.contains(&format!(
+            r#""id":"{FAIL_ONCE_EXIT_ASSERTION}","message":"{FAIL_ONCE_EXIT_ASSERTION}""#
+        )));
+        assert!(record.contains(r#""details":{"node":1,"inside_window":true}}}"#));
+        assert!(fail_once_exit_record(1, false).contains(r#""inside_window":false"#));
     }
 
     #[test]

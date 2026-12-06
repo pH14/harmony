@@ -192,14 +192,21 @@ A workload whose `TargetExecution::parent_rebuild_runs` returns a cumulative
 count gets one host record per admitted job, written to
 `CampaignExecutionOptions::job_host_path` in admission order and joined to the
 job row on `sequence` and `reservation`. `wall_ns` (the host wall time of
-`run_job`) and `parent_rebuild` (the workload's re-executed actions and their
-host nanoseconds during the job) are host measurements that differ between runs
-of the same search. `parent_actions` is the parent entry's input length and
-`parent_replay_actions` the length of the job's replay from its pinned
-snapshot. The records stay outside the stream, its digest,
-checkpoints, coordinator profile and admission. A failed write to the file is
-reported on stderr with its sequence and stops further lines; the search
-continues.
+`run_job`) and `parent_rebuild` are host measurements that differ between runs
+of the same search. `parent_rebuild` holds the actions the workload executed
+again during the job to reach a parent it no longer held, their execution work
+in the workload's execution-work unit (`work`) and their host nanoseconds
+(`ns`). The job's `execution_work` leaves that work out, because which parents
+a worker still holds depends on host state: the jobs that worker ran before,
+its snapshot cache and process restarts. Execution work feeds admission, the
+work budget and duration draws and must match on replay, so rebuilt work
+stays a separate figure. The campaign report's telemetry sums `parent_rebuild`
+over the jobs this process admitted. `parent_actions` is the parent entry's
+input length and `parent_replay_actions` the length of the job's replay from
+its pinned snapshot; the replay is part of the job's execution work. The
+records stay outside the stream, its digest, checkpoints, coordinator profile
+and admission. A failed write to the file is reported on stderr with its
+sequence and stops further lines; the search continues.
 An execution panic produces a stable error reply carrying the dequeued job's
 schedule key. The worker discards its target and builds a fresh one before
 taking another job, so a queued earlier reservation can still complete. If
@@ -491,9 +498,16 @@ work separately from the declared per-action cost used by archive paths and
 planned finishes. Each workload declares both unit labels; the stream header and
 report carry them, and replay rejects a workload whose identity or units do not
 match. A work budget stops new admissions after the measured total reaches the
-budget; already reserved jobs drain and can overshoot it. Physical cache or
-backend counters remain workload diagnostics and never replace the logical
-counter.
+budget; already reserved jobs drain and can overshoot it. The measured total is
+the bootstrap's execution work plus each admitted job's, and a minimizing
+search adds the incumbent work it admits. Parents a workload executes again
+during a job because it no longer holds them are outside the total and
+reported as `parent_rebuild`. Parents it executes again on the coordinator's
+own target, during bootstrap or while a minimizing search rebuilds its
+incumbent, are in neither figure. A wall budget counts the host time this
+process has spent since bootstrap, so it includes every later rebuild. Physical
+cache or backend counters remain workload diagnostics and never replace the
+logical counter.
 
 Run the core checks with:
 

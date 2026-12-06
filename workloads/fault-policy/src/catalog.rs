@@ -178,6 +178,9 @@ pub enum Fault {
     ProcDiskCorrupt {
         choice: u64,
     },
+    ProcDiskFailOnce {
+        choice: u64,
+    },
     ProcClock {
         offset: i64,
         rate_ppm: i32,
@@ -206,6 +209,7 @@ impl Fault {
             | Self::ProcDiskError
             | Self::ProcDiskStall(_)
             | Self::ProcDiskCorrupt { .. }
+            | Self::ProcDiskFailOnce { .. }
             | Self::ProcClock { .. }
             | Self::RunHook(_) => DecisionClass::Process,
             Self::BuggifyFire => DecisionClass::Buggify,

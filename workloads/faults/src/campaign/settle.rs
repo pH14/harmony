@@ -24,6 +24,8 @@ pub(crate) const END_TICKS: u16 = 16;
 pub(crate) const WAIT_TICKS: u16 = 50;
 pub(crate) const SETTLE_LIMIT_TICKS: u64 = 6_000;
 
+pub(crate) type Settled = Result<Option<Vec<FaultAction>>, Box<dyn Error>>;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SettlePolicy {
     pub(crate) record: PathBuf,
@@ -138,7 +140,7 @@ pub(crate) struct SettleRecord {
     pub(crate) pid: u32,
     pub(crate) path_actions: usize,
     pub(crate) suffix_actions: usize,
-    pub(crate) job_work_ticks: u64,
+    pub(crate) execution_work: u64,
     pub(crate) outcome: &'static str,
     pub(crate) event_kill_armed_at_suffix_end: u64,
     pub(crate) restarted: Vec<u16>,
@@ -171,7 +173,6 @@ pub(crate) fn skipped(
         pid: std::process::id(),
         path_actions: target.actions().len(),
         suffix_actions,
-        job_work_ticks: target.execution_ticks().saturating_sub(start.work),
         outcome: skip.label(),
         fault_free_checks_at_job_start: start.fault_free_checks_finished,
         fault_free_checks_after_suffix: observation.fault_free_checks_finished,
@@ -192,7 +193,7 @@ pub(crate) fn skipped(
             .collect(),
         ..SettleRecord::default()
     };
-    write_record(&policy.record, &record);
+    write(target, policy, start, record);
 }
 
 pub(crate) fn settle_execution(
@@ -202,12 +203,11 @@ pub(crate) fn settle_execution(
     policy: &SettlePolicy,
     start: JobStart,
     suffix_actions: usize,
-) -> Result<Option<Vec<FaultAction>>, Box<dyn Error>> {
+) -> (SettleRecord, Settled) {
     let mut record = SettleRecord {
         pid: std::process::id(),
         path_actions: target.actions().len(),
         suffix_actions,
-        job_work_ticks: target.execution_ticks().saturating_sub(start.work),
         fault_free_checks_at_job_start: start.fault_free_checks_finished,
         fault_free_checks_after_suffix: target.observation().fault_free_checks_finished,
         ..SettleRecord::default()
@@ -227,8 +227,17 @@ pub(crate) fn settle_execution(
     record.fault_free_checks_in_execution = record
         .fault_free_checks_after_settle
         .saturating_sub(start.fault_free_checks_finished);
+    (record, settled)
+}
+
+pub(crate) fn write(
+    target: &FaultTarget,
+    policy: &SettlePolicy,
+    start: JobStart,
+    mut record: SettleRecord,
+) {
+    record.execution_work = target.execution_ticks().saturating_sub(start.work);
     write_record(&policy.record, &record);
-    settled
 }
 
 fn settle(

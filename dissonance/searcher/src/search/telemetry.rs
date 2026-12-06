@@ -22,7 +22,25 @@ pub struct WorkerTelemetry {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HostRuns {
     pub actions: u64,
+    pub work: u64,
     pub ns: u64,
+}
+
+impl HostRuns {
+    #[must_use]
+    pub const fn since(self, before: Self) -> Self {
+        Self {
+            actions: self.actions.saturating_sub(before.actions),
+            work: self.work.saturating_sub(before.work),
+            ns: self.ns.saturating_sub(before.ns),
+        }
+    }
+
+    pub const fn add(&mut self, runs: Self) {
+        self.actions = self.actions.saturating_add(runs.actions);
+        self.work = self.work.saturating_add(runs.work);
+        self.ns = self.ns.saturating_add(runs.ns);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -64,6 +82,7 @@ pub struct CampaignTelemetry {
     pub coordinator: serde_json::Value,
     pub admission: AdmissionWaits,
     pub completed_buffer: CompletedBufferTelemetry,
+    pub parent_rebuild: HostRuns,
     pub workers: Vec<WorkerTelemetry>,
     pub target: TargetCounters,
 }

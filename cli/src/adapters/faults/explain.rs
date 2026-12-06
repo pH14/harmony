@@ -566,7 +566,7 @@ fn seconds(ticks: u64) -> String {
     format!("{:.2} s", (ticks * SUPERVISOR_TICK_MICROS) as f64 / 1e6)
 }
 
-pub fn describe(operation: &FaultOperation, names: &Names) -> String {
+pub fn describe(action: &FaultAction, names: &Names) -> String {
     let node = |index: u16| {
         if index == process_proto::ROLE_NODE {
             return names.role.as_ref().map_or_else(
@@ -588,7 +588,7 @@ pub fn describe(operation: &FaultOperation, names: &Names) -> String {
             String::new()
         }
     };
-    match *operation {
+    match action.operation {
         FaultOperation::Wait(ticks) => format!("wait {}", span(ticks)),
         FaultOperation::EndFaults(ticks) => {
             format!("end every standing fault, then wait {}", span(ticks))
@@ -651,6 +651,12 @@ pub fn describe(operation: &FaultOperation, names: &Names) -> String {
         FaultOperation::DiskCorrupt(index, _) => format!(
             "flip one bit of a write on {}'s disk and restart it",
             node(index)
+        ),
+        FaultOperation::DiskFailOnce(index, ticks) => format!(
+            "fail the {} on {}'s disk within {}",
+            process_proto::DiskFailure::from_choice(action.choice).request(),
+            node(index),
+            span(ticks)
         ),
         FaultOperation::Clock {
             node: index,
@@ -747,11 +753,7 @@ pub fn spans(actions: &[FaultAction], violation: usize, names: &Names) -> Vec<Sp
     let mut spans = Vec::new();
     for (number, &index) in faults.iter().enumerate() {
         spans.push(Span {
-            title: format!(
-                "Fault {}: {}",
-                number + 1,
-                describe(&actions[index].operation, names)
-            ),
+            title: format!("Fault {}: {}", number + 1, describe(&actions[index], names)),
             from: index,
             to: index + 1,
         });
@@ -907,7 +909,7 @@ pub fn explanation(inputs: &Inputs<'_>) -> Explanation {
             number: number + 1,
             step: index + 1,
             operation: actions[index].operation,
-            description: describe(&actions[index].operation, &names),
+            description: describe(&actions[index], &names),
             start_seconds: at(index),
             end_seconds: at(index + 1),
             guest_clock_seconds: offset.map(|offset| at(index) - offset),
@@ -1815,6 +1817,10 @@ mod tests {
         NonZeroU16::new(value).unwrap()
     }
 
+    fn described(operation: FaultOperation, names: &Names) -> String {
+        describe(&FaultAction::from(operation), names)
+    }
+
     #[cfg(feature = "frontend")]
     #[test]
     fn a_guest_path_becomes_one_relative_argument_in_every_shell_context() {
@@ -2141,31 +2147,31 @@ mod tests {
     fn descriptions_name_nodes_and_hooks_from_the_bundle() {
         let names = names(BUNDLE);
         assert_eq!(
-            describe(&FaultOperation::Pause(2, ticks(128)), &names),
+            described(FaultOperation::Pause(2, ticks(128)), &names),
             "pause n3 for 1.28 s"
         );
         assert_eq!(
-            describe(&FaultOperation::Hook(1, ticks(256)), &names),
+            described(FaultOperation::Hook(1, ticks(256)), &names),
             "run hook 1 `/app/net partition`"
         );
         assert_eq!(
-            describe(&FaultOperation::Kill(7, ticks(1)), &names),
+            described(FaultOperation::Kill(7, ticks(1)), &names),
             "kill node 7 for 0.01 s"
         );
         assert_eq!(
-            describe(
-                &FaultOperation::Pause(process_proto::ROLE_NODE, ticks(128)),
+            described(
+                FaultOperation::Pause(process_proto::ROLE_NODE, ticks(128)),
                 &super::names("node n1 /a\nrole /opt/harmony/rqlite-harness leader\n")
             ),
             "after a 1.28 s lead, pause the node `/opt/harmony/rqlite-harness leader` names for 1.28 s"
         );
         assert_eq!(
-            describe(&FaultOperation::DiskStall(0, ticks(64)), &names),
+            described(FaultOperation::DiskStall(0, ticks(64)), &names),
             "stall n1's disk I/O for 0.64 s"
         );
         assert_eq!(
-            describe(
-                &FaultOperation::Clock {
+            described(
+                FaultOperation::Clock {
                     node: 1,
                     offset_ms: 0,
                     rate_ppm: process_proto::CLOCK_RATE_STOPPED_PPM,
@@ -2285,7 +2291,22 @@ mod tests {
             ),
         ];
         for (operation, description) in cases {
-            assert_eq!(describe(&operation, &names), description, "{operation:?}");
+            assert_eq!(described(operation, &names), description, "{operation:?}");
+        }
+        for (choice, description) in [
+            (0, "fail the 1st plain write on n2's disk within 0.64 s"),
+            (
+                process_proto::DiskFailure::FLUSH_BIT | (1 << 60) | 1,
+                "fail the 3rd flush on n2's disk within 0.64 s",
+            ),
+            (
+                (3 << 60) | 3,
+                "fail the 11th plain write on n2's disk within 0.64 s",
+            ),
+        ] {
+            let action =
+                FaultAction::from(FaultOperation::DiskFailOnce(1, ticks(64))).with_choice(choice);
+            assert_eq!(describe(&action, &names), description, "{choice:#x}");
         }
         assert_eq!(alive(0, &names), Vec::<String>::new());
         assert_eq!(alive(1 << 5 | 1 << 63, &names), vec!["node 5", "node 63"]);

@@ -37,6 +37,7 @@ const F_PROC_DISK_ERROR: u8 = 23;
 const F_PROC_DISK_STALL: u8 = 24;
 const F_PROC_DISK_CORRUPT: u8 = 25;
 const F_PROC_CLOCK: u8 = 26;
+const F_PROC_DISK_FAIL_ONCE: u8 = 27;
 
 const PARK_TARGETED: u8 = 1;
 const PARK_AT_RESUME: u8 = 2;
@@ -130,6 +131,10 @@ pub(crate) fn write_fault(w: &mut Vec<u8>, f: &Fault) {
             w.push(F_PROC_DISK_CORRUPT);
             put_u64(w, *choice);
         }
+        Fault::ProcDiskFailOnce { choice } => {
+            w.push(F_PROC_DISK_FAIL_ONCE);
+            put_u64(w, *choice);
+        }
         Fault::ProcClock {
             offset,
             rate_ppm,
@@ -197,6 +202,7 @@ pub(crate) fn read_fault(r: &mut Reader) -> Result<Fault, EnvError> {
         F_PROC_DISK_ERROR => Fault::ProcDiskError,
         F_PROC_DISK_STALL => Fault::ProcDiskStall(Span(r.u64()?)),
         F_PROC_DISK_CORRUPT => Fault::ProcDiskCorrupt { choice: r.u64()? },
+        F_PROC_DISK_FAIL_ONCE => Fault::ProcDiskFailOnce { choice: r.u64()? },
         F_PROC_CLOCK => {
             let offset = i64::from_le_bytes(r.u64()?.to_le_bytes());
             let rate_ppm = i32::from_le_bytes(r.u32()?.to_le_bytes());
