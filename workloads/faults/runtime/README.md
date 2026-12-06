@@ -230,11 +230,22 @@ leaves both unchanged, so the supervisor can still read whether the park it
 published fired after the clear has ended it.
 
 A fork takes no runtime lock, so the runtime adds no lock order to an
-application's own fork handlers. A constructor registers the runtime's
-`pthread_atfork` child handler when the runtime is loaded, before any callback
-can take the lock, so every fork after that runs it. The handler is
-async-signal-safe on glibc and musl: it writes plain memory, makes one `fcntl`
-call, and on Linux one `mprotect` or `sigaction` call per watch.
+application's own fork handlers. The runtime registers its `pthread_atfork`
+child handler exactly once, from whichever runs first: its constructor, or the
+first callback before the runtime has started. The constructor alone is not
+enough, because in a static link the application's own constructors run
+before the runtime's, and a library loaded with `LD_PRELOAD` runs its
+constructors after those of the libraries it does not depend on, so callbacks,
+the start and the control thread can all come first. Every use of the lock
+follows the first callback, so every fork that can inherit a held lock runs
+the handler. Child handlers run in the order they were registered, so an
+application child handler registered before the runtime's runs while the child
+still holds the parent's lock and state, and must not run instrumented code.
+The handler is async-signal-safe on glibc and musl. It writes plain memory and
+makes one `fcntl` call. On Linux, when a watch is active or installed, it also
+opens, reads and closes `/proc/self/maps`, calls `mprotect` once for each
+watched page it finds still mapped, calls `sigaction` to restore the previous
+`SIGSEGV` handler, and closes the two descriptors of the watch pipe.
 
 A forked child has one thread. When the forking thread was outside the lock,
 the handler gives the child a fresh event lock by copying a statically
@@ -251,10 +262,23 @@ empty queue of unresolved crossings, stops collecting new sites, ends any
 watch, and restores access to any page a watch on another thread had protected
 or was still unprotecting.
 
+The runtime marks the lock as its thread's only after the mutex is acquired,
+and clears that mark just before releasing it. A fork from a signal handler
+that interrupts the runtime between acquiring the mutex and marking it, or
+between clearing the mark and releasing the mutex, gives a child that treats
+the lock as free: it resets a mutex that its own thread holds, and that thread
+later unlocks a mutex that is already unlocked. A signal handler that forks
+while it interrupts the runtime's own lock or unlock call is unsupported.
+
 The runtime starts at its first callback, with every signal blocked on the
 starting thread, so that thread cannot fork or run an instrumented handler in
-the middle of the start. The control thread restores the starting thread's
-signal mask before it reads its first command. A runtime whose start failed, or
+the middle of the start. Thread cancellation is disabled on the starting thread
+for the same span, so a pending cancellation cannot end the start halfway and
+leave other threads waiting for it. The control thread restores the starting
+thread's signal mask before it reads its first command, so an application
+signal handler can run on the control thread. Such a handler must not fork and
+return in the child, because the child would carry on as a copy of the control
+thread and read the parent's commands. A runtime whose start failed, or
 that never had the event descriptors, runs every later callback as a no-op
 without taking the lock. While a start is in progress, the start state holds
 the pid of the starting process. A callback in that process waits for the
@@ -293,7 +317,9 @@ depend on timing; a child forked from a signal handler while the node holds the
 lock with a queued crossing finds the queue and page unchanged until it
 releases the lock and has dropped both after, and the node fires a later
 record; a child of a process whose runtime never started returns from its
-callback while another thread holds the lock; a process the node forked before
+callback while another thread holds the lock; a runtime whose first callback
+runs on a thread with a pending cancellation finishes its start, and the node
+fires a later record; a process the node forked before
 its first callback acknowledges a record and never arms it; an image the node
 `exec`s maps the page and fires the record written before the `exec`; and an
 image that a forked child `exec`s fires nothing. Each forked child exits with a

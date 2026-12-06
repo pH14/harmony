@@ -131,11 +131,19 @@ static _Thread_local volatile sig_atomic_t harmony_fault_parking;
 
 static void harmony_fault_child_reset(int torn);
 
-static void harmony_fault_register_fork(void) __attribute__((constructor));
+static int harmony_fault_fork_registered;
 
 static void harmony_fault_register_fork(void)
 {
-    (void)pthread_atfork(NULL, NULL, harmony_fault_after_fork);
+    if (__atomic_exchange_n(&harmony_fault_fork_registered, 1, __ATOMIC_ACQ_REL) == 0)
+        (void)pthread_atfork(NULL, NULL, harmony_fault_after_fork);
+}
+
+static void harmony_fault_register_fork_at_load(void) __attribute__((constructor));
+
+static void harmony_fault_register_fork_at_load(void)
+{
+    harmony_fault_register_fork();
 }
 
 static int harmony_fault_lock(void)
@@ -823,8 +831,10 @@ static void harmony_fault_event_begin(int self)
 {
     sigset_t all;
     sigset_t previous;
+    int cancel_state;
     int expected = HARMONY_FAULT_START_NONE;
 
+    (void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
     (void)sigfillset(&all);
     (void)pthread_sigmask(SIG_BLOCK, &all, &previous);
     harmony_fault_held++;
@@ -838,6 +848,7 @@ static void harmony_fault_event_begin(int self)
     }
     harmony_fault_held--;
     (void)pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    (void)pthread_setcancelstate(cancel_state, NULL);
 }
 
 static int harmony_fault_event_wait(void)
@@ -845,6 +856,7 @@ static int harmony_fault_event_wait(void)
     struct timespec pause = {0, 1000};
     int self = (int)getpid();
 
+    harmony_fault_register_fork();
     for (;;) {
         int state = __atomic_load_n(&harmony_fault_event_started, __ATOMIC_ACQUIRE);
 

@@ -254,6 +254,27 @@ static void fork_from_a_signal_while_holding_the_lock(void)
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+static int start_cancelled;
+
+static void *cancelled_first_callback(void *arg)
+{
+    (void)arg;
+    assert(pthread_cancel(pthread_self()) == 0);
+    harmony_instrumentation_event(1);
+    for (;;)
+        pthread_testcancel();
+}
+
+static void start_on_a_cancelled_thread(void)
+{
+    pthread_t thread;
+    void *result;
+
+    assert(pthread_create(&thread, NULL, cancelled_first_callback, NULL) == 0);
+    assert(pthread_join(thread, &result) == 0);
+    assert(result == PTHREAD_CANCELED);
+}
+
 static void run_node(int go, int done)
 {
     harmony_instrumentation_event(1);
@@ -432,6 +453,8 @@ static void start(struct node *node, int published, int early)
             assert(close(early_go[0]) == 0);
             assert(close(early_done[1]) == 0);
         }
+        if (start_cancelled)
+            start_on_a_cancelled_thread();
         run_node(go[0], done[1]);
     }
     assert(close(ready[0]) == 0);
@@ -598,6 +621,17 @@ static void a_child_forked_by_a_signal_inside_a_locked_section_finishes_it(void)
     finish(&node);
 }
 
+static void a_start_on_a_cancelled_thread_completes(void)
+{
+    struct node node;
+
+    start_cancelled = 1;
+    start(&node, 0, 0);
+    start_cancelled = 0;
+    the_parent_keeps_firing_after_the_fork(&node, 2);
+    finish(&node);
+}
+
 static void a_child_of_a_stopped_runtime_skips_a_held_lock(void)
 {
     pid_t process = fork();
@@ -696,6 +730,7 @@ static const struct {
     {"fork-control-locked", a_child_forked_while_the_control_thread_holds_the_lock_still_runs},
     {"fork-signal-owner", a_child_forked_by_a_signal_inside_a_locked_section_finishes_it},
     {"fork-stopped-locked", a_child_of_a_stopped_runtime_skips_a_held_lock},
+    {"cancelled-start", a_start_on_a_cancelled_thread_completes},
     {"exec", an_execed_image_maps_the_page_and_adopts_its_record},
     {"fork-exec", a_forked_child_that_execs_leaves_the_page_behind},
     {"early-fork", a_process_forked_before_the_first_callback_never_adopts_a_record},
