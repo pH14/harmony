@@ -252,7 +252,7 @@ jobs:
             $(python3 scripts/ci_contract.py package-flags Consonance) \
             --cargo-test-arg=--profile --cargo-test-arg=mutants
       - name: Mutate the guest SDK
-        if: env.SELECTED == 'true'
+        if: ${{ !cancelled() && env.SELECTED == 'true' }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/mutants/sdk"
           scripts/run-mutants.sh "$GITHUB_WORKSPACE/mutants/sdk" \
