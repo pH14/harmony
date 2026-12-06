@@ -86,6 +86,17 @@ so installing the shared compatibility library makes K3s abort during startup;
 the canonical Harmony runtime supplies the deterministic entropy and timing
 surfaces without that SDK bridge.
 
+The K3s recipe starts the API server with its watch cache off
+(`watch-cache=false`). The watch cache's watches are the only ones that ask
+the datastore for progress notifications. K3s's kine datastore gives each such
+watch a progress channel, and when the watch is cancelled it closes that
+channel while the watch goroutine still selects on it. The goroutine then
+loops in user space without a system call until another goroutine closes the
+watch's event channel. Guest virtual time advances only at exits, so on the
+single vCPU no timer interrupt preempts that loop and the guest stops making
+progress at a fixed exit count. Without progress notifications the channel is
+nil and the loop blocks instead.
+
 The arm64 platform kernel recipe owns its generic namespace and filesystem
 configuration. Workload packages do not select a named platform kernel profile.
 
