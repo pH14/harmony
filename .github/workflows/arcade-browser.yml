@@ -98,6 +98,7 @@ jobs:
         run: |
           cd demos/arcade
           npm ci
+          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\n' | sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
           npx playwright install --with-deps chromium
           npm run preview -- --port 4173 > "$RUNNER_TEMP/arcade-preview.log" 2>&1 &
           server_pid=$!
