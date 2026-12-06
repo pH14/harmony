@@ -968,8 +968,10 @@ scheduling placement; absent signals do not prove homogeneity. Raw KVM CPU
 snapshots carry the admitted P-core or E-core class, and restore refuses a
 different or missing class before changing the vCPU.
 Snapshot validation also rechecks the current thread affinity, including when
-the VMM reuses a previously captured CPU record. The portable x86 VMM contract
+the VMM reuses a previously captured CPU record. The stored x86 VMM contract
 binds the same class, so import into the other class is refused before restore.
+The class stays out of the whole-state hash, so fresh boots and replays of one
+input on either class produce one hash.
 On hosts without these topology masks or a hybrid CPUID indication the class
 is unreported and no hardware homogeneity can be inferred. Compatibility
 across different physical hosts, steppings, and feature sets still requires

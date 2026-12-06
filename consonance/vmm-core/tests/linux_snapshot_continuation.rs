@@ -13,6 +13,8 @@ use vmm_core::vmm::{Step, TerminalReason, Vmm, VmmError};
 type Machine = Vmm<Box<dyn Backend<A = X86>>>;
 const RAM: usize = 256 << 20;
 const SEED: u64 = 0x0028_C0FF_EE5E_EDC0;
+const POWEROFF_IDLE: &str = "guest-poweroff-idle";
+const SHUTDOWN_DETECTED: &str = "detected-state-output-equal";
 const CMDLINE: &str = "console=ttyS0 panic=-1 reboot=t tsc=reliable no_timer_check lpj=4000000 random.trust_cpu=off nokaslr nosmp maxcpus=1 nox2apic hpet=disable noxsaveopt noxsaves";
 
 fn root() -> PathBuf {
@@ -187,7 +189,7 @@ impl Observation {
             "X3_SHUTDOWN_WORK={}:{}",
             self.shutdown_events, self.shutdown_vns
         );
-        println!("X3_TERMINAL=guest-poweroff-idle");
+        println!("X3_TERMINAL={POWEROFF_IDLE}");
     }
 }
 
@@ -545,7 +547,7 @@ fn control_continuation() -> ControlCut {
         observed.terminal.history.count,
         hex(&observed.terminal.history.digest)
     );
-    println!("X3_SHUTDOWN_NEGATIVE=detected-state-output-equal");
+    println!("X3_SHUTDOWN_NEGATIVE={SHUTDOWN_DETECTED}");
     drop(wrong);
     let mut fresh = cut.restore();
     assert_eq!(
@@ -604,8 +606,12 @@ fn import(directory: &Path) {
             println!("X3_OBSERVATION={}", observed.readback);
             println!("X3_IMPORT=matched");
         }
-        Err(VmmError::Snapshot(vmm_core::snapshot::SnapshotError::ContractMismatch))
-            if source_class != format!("{:?}", before_cpu.host_core_class) =>
+        Err(VmmError::Snapshot(vmm_core::snapshot::SnapshotError::HostCoreClassMismatch {
+            saved,
+            current,
+        })) if format!("{saved:?}") == source_class
+            && current == before_cpu.host_core_class
+            && saved != current =>
         {
             assert_eq!(vmm.vcpu_record().unwrap(), before_cpu);
             assert_eq!(blake3::hash(vmm.guest_memory()), before_ram);
@@ -703,7 +709,7 @@ fn composed_linux_snapshot_continuation() {
     );
     println!("X3_O3_REPEAT=matched");
     println!("X3_O3_PURE=matched");
-    println!("X3_O3_TERMINAL=guest-poweroff-idle");
+    println!("X3_O3_TERMINAL={POWEROFF_IDLE}");
 
     let mut source = boot();
     until(&mut source, b"X3_READY\r\n", false);
