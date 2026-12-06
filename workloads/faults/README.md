@@ -716,7 +716,9 @@ replays each input twice with `harmony debug run --repeat 2`, and runs
 `check.py`, which requires these messages, one supervisor line naming the
 failed request of the expected class and the expected number of remounts in
 each replay, and the same lines and messages in both replays. It needs KVM and
-a guest kernel and initramfs built from the same tree, so CI does not run it.
+a guest kernel and initramfs built from the same tree. The `Disk Fail Once` job
+in `Checks / Harmony Workloads / OCI` runs it on a hosted x86-64 runner after
+each change to this workload, the supervisor or the guest kernel sources.
 
 ## Execution
 
