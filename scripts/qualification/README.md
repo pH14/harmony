@@ -206,10 +206,9 @@ or refused for any other reason, fails the aggregate. A run that draws no
 same-vendor importer, or whose same-vendor importers were all refused for their
 core class, is `inconclusive`: the verdict records that outcome and the
 comparison exits with status 2 instead of 1. The workflow treats it as a failed
-run. In ten sampled nightly runs with six importers, the exporter's vendor
-drew two to five importers and AMD hosts were 26 of 60; at that mix, ten
-importers leave about a 0.1% chance per run of an inconclusive draw, more when
-the runner pool favors one vendor. Missing jobs, malformed
+run. With ten importers drawn from a runner pool that is a little under half
+AMD, an inconclusive draw has about a 0.1% chance per run, more when the pool
+favors one vendor. Missing jobs, malformed
 receipts, changed artifacts, substituted cuts and contradictory observations
 fail with outcome `failed` or `diverged`. Bounds that expire mean incomplete
 qualification, not a guest failure classification. Logs already written
