@@ -4,9 +4,10 @@
 
 A survivor is a missed or timed-out mutant. Its key is the source file, the
 enclosing function as cargo-mutants names it and the mutation description,
-without line or column, so unrelated edits do not change it. A baseline line
-is `count<TAB>kind<TAB>file<TAB>function<TAB>mutation`; `count` is how many
-survivors share the key. `docs/WORKFLOWS.md` describes the rule.
+without line, column or whether it was missed or timed out, so a mutant that
+flips between the two under load keeps its key. A baseline line is
+`count<TAB>file<TAB>function<TAB>mutation`; `count` is how many survivors share
+the key. `docs/WORKFLOWS.md` describes the rule.
 """
 
 from __future__ import annotations
@@ -24,12 +25,12 @@ from typing import Iterable
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_DIR = ROOT / ".cargo" / "mutants-baseline"
 FAMILIES = ("consonance", "sdk", "harmony")
-KINDS = {"MissedMutant": "missed", "Timeout": "timeout"}
+SURVIVORS = ("MissedMutant", "Timeout")
 LOCATION = re.compile(r"^(?P<file>.+?):\d+:\d+: ")
 SHARD_FILE = "shard.json"
 SURVIVOR_FILE = "survivors.tsv"
 
-Key = tuple[str, str, str, str]
+Key = tuple[str, str, str]
 
 
 class Incomplete(Exception):
@@ -41,9 +42,8 @@ def escape(text: str) -> str:
 
 
 def survivor_key(outcome: dict) -> Key | None:
-    kind = KINDS.get(outcome.get("summary"))
     scenario = outcome.get("scenario")
-    if kind is None or not isinstance(scenario, dict) or "Mutant" not in scenario:
+    if outcome.get("summary") not in SURVIVORS or not isinstance(scenario, dict) or "Mutant" not in scenario:
         return None
     mutant = scenario["Mutant"]
     name = mutant["name"]
@@ -51,7 +51,7 @@ def survivor_key(outcome: dict) -> Key | None:
     if not match or match["file"] != mutant["file"]:
         raise ValueError(f"unexpected mutant name {name!r}")
     function = (mutant.get("function") or {}).get("function_name") or "-"
-    return (kind, escape(mutant["file"]), escape(function), escape(name[match.end():]))
+    return (escape(mutant["file"]), escape(function), escape(name[match.end():]))
 
 
 def read_outcomes(path: Path) -> tuple[collections.Counter, int]:
@@ -68,6 +68,8 @@ def read_outcomes(path: Path) -> tuple[collections.Counter, int]:
     total = data.get("total_mutants")
     if total != len(mutants):
         raise Incomplete(f"{path}: {len(mutants)} of {total} mutants have an outcome")
+    if not mutants:
+        raise Incomplete(f"{path}: the shard tested no mutants")
     survivors = collections.Counter()
     for item in mutants:
         key = survivor_key(item)
@@ -82,10 +84,9 @@ def parse_baseline(text: str, source: str = "baseline") -> collections.Counter:
         if not line:
             continue
         fields = line.split("\t")
-        if len(fields) != 5 or not fields[0].isdigit() or int(fields[0]) < 1 \
-                or fields[1] not in KINDS.values():
-            raise ValueError(f"{source}:{number}: expected count, kind, file, function and mutation")
-        key = (fields[1], fields[2], fields[3], fields[4])
+        if len(fields) != 4 or not fields[0].isdigit() or int(fields[0]) < 1 or not all(fields[1:]):
+            raise ValueError(f"{source}:{number}: expected count, file, function and mutation")
+        key = (fields[1], fields[2], fields[3])
         if key in entries:
             raise ValueError(f"{source}:{number}: duplicate entry")
         entries[key] = int(fields[0])
@@ -100,7 +101,7 @@ def read_baseline(path: Path) -> collections.Counter:
 
 def format_entries(entries: collections.Counter) -> str:
     lines = [f"{count}\t" + "\t".join(key)
-             for key, count in sorted(entries.items(), key=lambda item: (item[0][1], item[0][2], item[0][3], item[0][0]))
+             for key, count in sorted(entries.items())
              if count > 0]
     return "".join(line + "\n" for line in lines)
 
@@ -111,8 +112,7 @@ def excess(survivors: collections.Counter, baseline: collections.Counter) -> col
 
 
 def describe(entries: collections.Counter) -> list[str]:
-    return [f"{count} {key[0]} {key[1]} {key[2]}: {key[3]}"
-            for key, count in sorted(entries.items(), key=lambda item: (item[0][1], item[0][2], item[0][3]))]
+    return [f"{count} {key[0]} {key[1]}: {key[2]}" for key, count in sorted(entries.items())]
 
 
 def summarize(lines: Iterable[str]) -> None:
@@ -150,6 +150,7 @@ def shard_command(args: argparse.Namespace) -> int:
 def aggregate_command(args: argparse.Namespace) -> int:
     merged = collections.Counter()
     seen: dict[int, Path] = {}
+    tested: dict[int, int] = {}
     problems = []
     for path in sorted(Path(p) for p in glob.glob(args.shard_glob)):
         directory = path.parent
@@ -163,12 +164,15 @@ def aggregate_command(args: argparse.Namespace) -> int:
                 continue
             merged.update(parse_baseline((directory / SURVIVOR_FILE).read_text(), str(directory)))
             seen[meta["shard"]] = directory
+            tested[meta["shard"]] = meta["mutants"]
         except (OSError, ValueError, KeyError) as error:
             problems.append(f"{directory}: {error}")
     missing = sorted(set(range(args.shards)) - set(seen))
     if missing:
         problems.append("no complete result from shard " + ", ".join(map(str, missing)))
-    if args.write:
+    else:
+        problems += uneven(tested)
+    if args.write and not problems:
         Path(args.write).parent.mkdir(parents=True, exist_ok=True)
         Path(args.write).write_text(format_entries(merged))
     baseline = read_baseline(Path(args.baseline))
@@ -192,6 +196,17 @@ def aggregate_command(args: argparse.Namespace) -> int:
         lines.append("Record mode: the merged survivors are the recorded baseline.")
     summarize(lines)
     return 1 if failed else 0
+
+
+def uneven(tested: dict[int, int]) -> list[str]:
+    """Round-robin sharding deals mutant i to shard i mod N, so the shard sizes
+    of one complete run differ by at most one and the larger shards come first.
+    Any other split means the shards did not test the same mutant list."""
+    total, shards = sum(tested.values()), len(tested)
+    expected = {index: total // shards + (index < total % shards) for index in tested}
+    if tested == expected:
+        return []
+    return [f"shard sizes {[tested[i] for i in sorted(tested)]} are not a round-robin split of {total} mutants"]
 
 
 def main(argv: list[str] | None = None) -> int:

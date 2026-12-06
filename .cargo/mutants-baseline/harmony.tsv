@@ -1,482 +1,482 @@
-1	missed	cli/src/adapters/faults/config.rs	Config::resolve_paths	replace && with || in Config::resolve_paths
-1	missed	cli/src/adapters/faults/config.rs	Config::resolve_paths	replace Config::resolve_paths with ()
-1	missed	cli/src/adapters/faults/config.rs	Config::resolve_paths	replace || with && in Config::resolve_paths
-1	missed	cli/src/adapters/faults/config.rs	Explain::guest_paths	replace + with * in Explain::guest_paths
-1	missed	cli/src/adapters/faults/config.rs	Explain::guest_paths	replace < with <= in Explain::guest_paths
-1	missed	cli/src/adapters/faults/config.rs	resolve	replace resolve -> Result<()> with Ok(())
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field copies_finished from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field data from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field error from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field history from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field history_finished from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field logs from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field settled from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field skipped from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field step from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field uptime from struct Observed expression in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	replace != with == in Worker<'_>::probe
-1	missed	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	replace Worker<'_>::probe with ()
-1	missed	cli/src/adapters/faults/explain.rs	collapse	replace && with || in collapse
-1	missed	cli/src/adapters/faults/explain.rs	data_changes	replace || with && in data_changes
-1	missed	cli/src/adapters/faults/explain.rs	decode	delete match arm b'+' in decode
-1	missed	cli/src/adapters/faults/explain.rs	decode	delete match arm b'/' in decode
-1	missed	cli/src/adapters/faults/explain.rs	decode	replace | with ^ in decode
-1	missed	cli/src/adapters/faults/explain.rs	excerpts	replace - with + in excerpts
-1	missed	cli/src/adapters/faults/explain.rs	excerpts	replace < with <= in excerpts
-1	missed	cli/src/adapters/faults/explain.rs	excerpts	replace || with && in excerpts
-1	missed	cli/src/adapters/faults/explain.rs	explain	replace explain -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/explain.rs	explain	replace explain -> Result<u8> with Ok(1)
-2	missed	cli/src/adapters/faults/explain.rs	explain_saved	delete ! in explain_saved
-2	missed	cli/src/adapters/faults/explain.rs	explain_saved	replace && with || in explain_saved
-1	missed	cli/src/adapters/faults/explain.rs	explain_saved	replace + with * in explain_saved
-1	missed	cli/src/adapters/faults/explain.rs	explain_saved	replace + with - in explain_saved
-1	missed	cli/src/adapters/faults/explain.rs	explain_saved	replace explain_saved -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/explain.rs	explain_saved	replace explain_saved -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/explain.rs	explain_saved	replace || with && in explain_saved
-1	missed	cli/src/adapters/faults/explain.rs	explanation	delete match arm None in explanation
-1	missed	cli/src/adapters/faults/explain.rs	explanation	replace - with + in explanation
-1	missed	cli/src/adapters/faults/explain.rs	explanation	replace - with / in explanation
-1	missed	cli/src/adapters/faults/explain.rs	hex	replace hex -> String with "xyzzy".into()
-1	missed	cli/src/adapters/faults/explain.rs	hex	replace hex -> String with String::new()
-3	missed	cli/src/adapters/faults/explain.rs	host_history	delete ! in host_history
-1	missed	cli/src/adapters/faults/explain.rs	host_history	replace && with || in host_history
-1	missed	cli/src/adapters/faults/explain.rs	probe_all	replace == with != in probe_all
-1	missed	cli/src/adapters/faults/explain.rs	render	delete ! in render
-1	missed	cli/src/adapters/faults/explain.rs	render	delete match arm (Some(before), Some(replays)) in render
-1	missed	cli/src/adapters/faults/explain.rs	render	replace > with < in render
-1	missed	cli/src/adapters/faults/explain.rs	render	replace > with == in render
-1	missed	cli/src/adapters/faults/explain.rs	render	replace > with >= in render
-1	missed	cli/src/adapters/faults/explain.rs	render	replace match guard explanation.settings.history.is_none() with false in render
-1	missed	cli/src/adapters/faults/explain.rs	render	replace match guard explanation.settings.history.is_none() with true in render
-1	missed	cli/src/adapters/faults/explain.rs	replay_one	replace || with && in replay_one
-1	missed	cli/src/adapters/faults/explain.rs	script	replace && with || in script
-1	missed	cli/src/adapters/faults/explain.rs	spans	replace > with >= in spans
-2	missed	cli/src/adapters/faults/explain.rs	template	replace && with || in template
-1	missed	cli/src/adapters/faults/investigate.rs	branch	replace branch -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/investigate.rs	branch	replace branch -> Result<u8> with Ok(1)
-3	missed	cli/src/adapters/faults/investigate.rs	branch_saved	delete ! in branch_saved
-1	missed	cli/src/adapters/faults/investigate.rs	branch_saved	delete match arm (None, None) in branch_saved
-1	missed	cli/src/adapters/faults/investigate.rs	branch_saved	delete match arm (None, Some(path)) in branch_saved
-1	missed	cli/src/adapters/faults/investigate.rs	branch_saved	delete match arm (Some(text), None) in branch_saved
-1	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace != with == in branch_saved
-2	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace && with || in branch_saved
-2	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace == with != in branch_saved
-2	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace > with < in branch_saved
-2	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace > with == in branch_saved
-2	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace > with >= in branch_saved
-1	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace branch_saved -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace branch_saved -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/investigate.rs	branch_saved	replace || with && in branch_saved
-1	missed	cli/src/adapters/faults/investigate.rs	bug_index	replace < with <= in bug_index
-1	missed	cli/src/adapters/faults/investigate.rs	bug_index	replace bug_index -> Result<usize> with Ok(0)
-1	missed	cli/src/adapters/faults/investigate.rs	inspect	delete ! in inspect
-1	missed	cli/src/adapters/faults/investigate.rs	inspect	replace > with < in inspect
-1	missed	cli/src/adapters/faults/investigate.rs	inspect	replace > with == in inspect
-1	missed	cli/src/adapters/faults/investigate.rs	inspect	replace > with >= in inspect
-2	missed	cli/src/adapters/faults/investigate.rs	logs	delete ! in logs
-2	missed	cli/src/adapters/faults/investigate.rs	logs	replace && with || in logs
-1	missed	cli/src/adapters/faults/investigate.rs	logs	replace == with != in logs
-1	missed	cli/src/adapters/faults/investigate.rs	logs	replace match guard selection.finding.is_none() && !point.specified() && path.join("terminal.log").is_file() with false in logs
-1	missed	cli/src/adapters/faults/investigate.rs	logs	replace match guard selection.finding.is_none() && !point.specified() && path.join("terminal.log").is_file() with true in logs
-1	missed	cli/src/adapters/faults/investigate.rs	prefix	replace != with == in prefix
-1	missed	cli/src/adapters/faults/investigate.rs	prefix	replace > with < in prefix
-1	missed	cli/src/adapters/faults/investigate.rs	prefix	replace > with == in prefix
-1	missed	cli/src/adapters/faults/investigate.rs	prefix	replace > with >= in prefix
-1	missed	cli/src/adapters/faults/investigate.rs	prefix	replace prefix -> Result<Vec<FaultAction>> with Ok(vec![])
-1	missed	cli/src/adapters/faults/investigate.rs	replay_saved	delete ! in replay_saved
-1	missed	cli/src/adapters/faults/investigate.rs	replay_saved	replace != with == in replay_saved
-2	missed	cli/src/adapters/faults/investigate.rs	replay_saved	replace && with || in replay_saved
-2	missed	cli/src/adapters/faults/investigate.rs	replay_saved	replace == with != in replay_saved
-2	missed	cli/src/adapters/faults/investigate.rs	replay_saved	replace || with && in replay_saved
-1	missed	cli/src/adapters/faults/investigate.rs	timeline	replace <= with > in timeline
-1	missed	cli/src/adapters/faults/investigate.rs	timeline	replace == with != in timeline
-1	missed	cli/src/adapters/faults/investigate.rs	trajectory	replace || with && in trajectory
-1	missed	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::execute	replace match guard request.selection.is_none() with false in <impl Package for Faults>::execute
-1	missed	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::execute	replace match guard request.selection.is_none() with true in <impl Package for Faults>::execute
-1	missed	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::semantic_outcome	replace <impl Package for Faults>::semantic_outcome -> Result<serde_json::Value> with Ok(Default::default())
-1	missed	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::validate_runner	replace <impl Package for Faults>::validate_runner -> Result<()> with Ok(())
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Branch in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Explain in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Replay in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Run in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Search | Operation::Resume in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Shrink in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	replace match guard request.selection.is_none() with false in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	execute_prepared	replace match guard request.selection.is_none() with true in execute_prepared
-1	missed	cli/src/adapters/faults/mod.rs	requested_execution_mode	replace match guard config.uml_profile.is_some() with false in requested_execution_mode
-1	missed	cli/src/adapters/faults/mod.rs	requested_execution_mode	replace match guard config.uml_profile.is_some() with true in requested_execution_mode
-1	missed	cli/src/adapters/faults/mod.rs	worker	replace == with != in worker
-1	missed	cli/src/adapters/faults/mod.rs	worker	replace worker -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/mod.rs	worker	replace worker -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/prepare.rs	checked	delete ! in checked
-1	missed	cli/src/adapters/faults/prepare.rs	checked	replace checked -> Result<()> with Ok(())
-1	missed	cli/src/adapters/faults/prepare.rs	container_tool	replace container_tool -> Result<&'static str> with Ok("")
-1	missed	cli/src/adapters/faults/prepare.rs	container_tool	replace container_tool -> Result<&'static str> with Ok("xyzzy")
-1	missed	cli/src/adapters/faults/prepare.rs	init	delete ! in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	delete match arm Some(Language::Java) in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	delete match arm Some(Language::Python) in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	replace match guard !parent.as_os_str().is_empty() with false in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	replace match guard !parent.as_os_str().is_empty() with true in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	replace match guard is_dockerfile(Path::new(input)) with true in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	replace match guard language.is_none() with false in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	replace match guard language.is_none() with true in init
-1	missed	cli/src/adapters/faults/prepare.rs	init	replace || with && in init
-1	missed	cli/src/adapters/faults/prepare.rs	is_dockerfile	replace && with || in is_dockerfile
-1	missed	cli/src/adapters/faults/prepare.rs	is_dockerfile	replace is_dockerfile -> bool with true
-2	missed	cli/src/adapters/faults/prepare.rs	is_dockerfile	replace || with && in is_dockerfile
-1	missed	cli/src/adapters/faults/prepare.rs	language	delete ! in language
-1	missed	cli/src/adapters/faults/prepare.rs	language	delete match arm [] in language
-1	missed	cli/src/adapters/faults/prepare.rs	language	delete match arm [one] in language
-1	missed	cli/src/adapters/faults/prepare.rs	language	replace && with || in language
-1	missed	cli/src/adapters/faults/prepare.rs	language	replace == with != in language
-1	missed	cli/src/adapters/faults/prepare.rs	prune	delete ! in prune
-1	missed	cli/src/adapters/faults/prepare.rs	prune	delete match arm toml::Value::Array(values) in prune
-1	missed	cli/src/adapters/faults/prepare.rs	prune	delete match arm toml::Value::Table(values) in prune
-1	missed	cli/src/adapters/faults/prepare.rs	prune	replace prune with ()
-3	missed	cli/src/adapters/faults/prepare.rs	recipe	delete ! in recipe
-1	missed	cli/src/adapters/faults/prepare.rs	recipe	delete match arm Language::C in recipe
-1	missed	cli/src/adapters/faults/prepare.rs	recipe	delete match arm Language::Go in recipe
-1	missed	cli/src/adapters/faults/prepare.rs	recipe	delete match arm Language::Rust in recipe
-2	missed	cli/src/adapters/faults/prepare.rs	recipe	replace == with != in recipe
-1	missed	cli/src/adapters/faults/prepare.rs	recipe	replace recipe -> Result<String> with Ok("xyzzy".into())
-1	missed	cli/src/adapters/faults/prepare.rs	recipe	replace recipe -> Result<String> with Ok(String::new())
-1	missed	cli/src/adapters/faults/prepare.rs	recipe	replace || with && in recipe
-1	missed	cli/src/adapters/faults/prepare.rs	relative	replace match guard inner.as_os_str().is_empty() with false in relative
-1	missed	cli/src/adapters/faults/prepare.rs	relative	replace match guard inner.as_os_str().is_empty() with true in relative
-2	missed	cli/src/adapters/faults/prepare.rs	run	delete ! in run
-1	missed	cli/src/adapters/faults/prepare.rs	run	replace && with || in run
-2	missed	cli/src/adapters/faults/prepare.rs	run	replace == with != in run
-1	missed	cli/src/adapters/faults/prepare.rs	run	replace run -> Result<serde_json::Value> with Ok(Default::default())
-1	missed	cli/src/adapters/faults/prepare.rs	runtime_image	delete ! in runtime_image
-1	missed	cli/src/adapters/faults/prepare.rs	runtime_image	replace && with || in runtime_image
-1	missed	cli/src/adapters/faults/prepare.rs	runtime_image	replace match guard output.status.success() && !tag.is_empty() with false in runtime_image
-1	missed	cli/src/adapters/faults/prepare.rs	runtime_image	replace match guard output.status.success() && !tag.is_empty() with true in runtime_image
-1	missed	cli/src/adapters/faults/prepare.rs	runtime_image	replace runtime_image -> Result<String> with Ok("xyzzy".into())
-1	missed	cli/src/adapters/faults/prepare.rs	runtime_image	replace runtime_image -> Result<String> with Ok(String::new())
-1	missed	cli/src/adapters/faults/prepare.rs	sdk	replace sdk -> Result<PathBuf> with Ok(Default::default())
-1	missed	cli/src/adapters/faults/runs.rs	Manifest::fault_artifacts	delete ! in Manifest::fault_artifacts
-1	missed	cli/src/adapters/faults/runs.rs	Manifest::save	replace == with != in Manifest::save
-2	missed	cli/src/adapters/faults/runs.rs	Manifest::uml_profile_identity	replace != with == in Manifest::uml_profile_identity
-1	missed	cli/src/adapters/faults/runs.rs	Manifest::verify	delete match arm (None, false) in Manifest::verify
-1	missed	cli/src/adapters/faults/shrink.rs	faults	replace faults -> usize with 0
-1	missed	cli/src/adapters/faults/shrink.rs	faults	replace faults -> usize with 1
-1	missed	cli/src/adapters/faults/shrink.rs	shrink	replace shrink -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/shrink.rs	shrink	replace shrink -> Result<u8> with Ok(1)
-2	missed	cli/src/adapters/faults/shrink.rs	shrink_into	delete ! in shrink_into
-1	missed	cli/src/adapters/faults/shrink.rs	shrink_into	replace || with && in shrink_into
-1	missed	cli/src/adapters/faults/shrink.rs	shrink_saved	replace shrink_saved -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/shrink.rs	shrink_saved	replace shrink_saved -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/shrink.rs	source	delete ! in source
-1	missed	cli/src/adapters/faults/shrink.rs	ticks	replace ticks -> u64 with 0
-1	missed	cli/src/adapters/faults/shrink.rs	ticks	replace ticks -> u64 with 1
-1	missed	cli/src/adapters/faults/terminal.rs	<impl Drop for InputMode>::drop	replace <impl Drop for InputMode>::drop with ()
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::send	replace + with - in Connection<'a>::send
-2	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::send	replace >= with < in Connection<'a>::send
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::send	replace Connection<'a>::send -> Result<()> with Ok(())
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::step	replace Connection<'a>::step -> Result<()> with Ok(())
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	delete ! in Connection<'a>::wait
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace + with - in Connection<'a>::wait
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace >= with < in Connection<'a>::wait
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace Connection<'a>::wait -> Result<i32> with Ok(-1)
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace Connection<'a>::wait -> Result<i32> with Ok(0)
-1	missed	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace Connection<'a>::wait -> Result<i32> with Ok(1)
-1	missed	cli/src/adapters/faults/terminal.rs	capture	replace capture -> Result<i32> with Ok(-1)
-1	missed	cli/src/adapters/faults/terminal.rs	capture	replace capture -> Result<i32> with Ok(0)
-1	missed	cli/src/adapters/faults/terminal.rs	capture	replace capture -> Result<i32> with Ok(1)
-2	missed	cli/src/adapters/faults/terminal.rs	execute	delete ! in execute
-1	missed	cli/src/adapters/faults/terminal.rs	execute	replace == with != in execute
-1	missed	cli/src/adapters/faults/terminal.rs	execute	replace execute -> Result<i32> with Ok(-1)
-1	missed	cli/src/adapters/faults/terminal.rs	execute	replace execute -> Result<i32> with Ok(0)
-1	missed	cli/src/adapters/faults/terminal.rs	execute	replace execute -> Result<i32> with Ok(1)
-1	missed	cli/src/adapters/faults/terminal.rs	execute	replace match guard e.kind() == io::ErrorKind::Interrupted with false in execute
-1	missed	cli/src/adapters/faults/terminal.rs	execute	replace match guard e.kind() == io::ErrorKind::Interrupted with true in execute
-1	missed	cli/src/adapters/faults/terminal.rs	run_script	replace > with < in run_script
-1	missed	cli/src/adapters/faults/terminal.rs	run_script	replace > with == in run_script
-1	missed	cli/src/adapters/faults/terminal.rs	run_script	replace > with >= in run_script
-1	missed	cli/src/adapters/faults/terminal.rs	run_script	replace run_script -> Result<i32> with Ok(-1)
-1	missed	cli/src/adapters/faults/terminal.rs	run_script	replace run_script -> Result<i32> with Ok(0)
-1	missed	cli/src/adapters/faults/terminal.rs	run_script	replace run_script -> Result<i32> with Ok(1)
-1	missed	cli/src/adapters/faults/workflow.rs	capture_runtime	replace capture_runtime -> Result<()> with Ok(())
-1	missed	cli/src/adapters/faults/workflow.rs	check	delete ! in check
-3	missed	cli/src/adapters/faults/workflow.rs	check	replace && with || in check
-1	missed	cli/src/adapters/faults/workflow.rs	check	replace check -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/workflow.rs	check	replace check -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/workflow.rs	check	replace match guard builds with false in check
-1	missed	cli/src/adapters/faults/workflow.rs	check	replace match guard builds with true in check
-2	missed	cli/src/adapters/faults/workflow.rs	check	replace || with && in check
-1	missed	cli/src/adapters/faults/workflow.rs	configure	delete ! in configure
-1	missed	cli/src/adapters/faults/workflow.rs	configure	replace configure -> Result<Config> with Ok(Default::default())
-2	missed	cli/src/adapters/faults/workflow.rs	configure	replace || with && in configure
-1	missed	cli/src/adapters/faults/workflow.rs	continue_saved	replace - with + in continue_saved
-1	missed	cli/src/adapters/faults/workflow.rs	continue_saved	replace - with / in continue_saved
-1	missed	cli/src/adapters/faults/workflow.rs	continue_saved	replace <= with > in continue_saved
-2	missed	cli/src/adapters/faults/workflow.rs	report_code	replace > with < in report_code
-1	missed	cli/src/adapters/faults/workflow.rs	report_code	replace report_code -> u8 with 0
-2	missed	cli/src/adapters/faults/workflow.rs	report_code	replace || with && in report_code
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field actions from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field command from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field config from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field console from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field destination from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field offline from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field operation from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	delete field repeat from struct crate::adapters::Request expression in run
-1	missed	cli/src/adapters/faults/workflow.rs	run	replace run -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/workflow.rs	run	replace run -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/workflow.rs	run_prepared	replace != with == in run_prepared
-1	missed	cli/src/adapters/faults/workflow.rs	run_prepared	replace run_prepared -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/workflow.rs	run_prepared	replace run_prepared -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/workflow.rs	search	replace search -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/workflow.rs	search	replace search -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/faults/workflow.rs	search_faults	replace == with != in search_faults
-1	missed	cli/src/adapters/faults/workflow.rs	search_prepared	replace search_prepared -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/faults/workflow.rs	search_prepared	replace search_prepared -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/mod.rs	dispatch_with_diagnostics	replace == with != in dispatch_with_diagnostics
-1	missed	cli/src/adapters/mod.rs	worker	replace worker -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/mod.rs	worker	replace worker -> Result<u8> with Ok(1)
-2	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	delete ! in <impl Package for Nes>::execute
-1	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	replace <impl Package for Nes>::execute -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	replace <impl Package for Nes>::execute -> Result<u8> with Ok(1)
-7	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	replace == with != in <impl Package for Nes>::execute
-1	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::init	replace <impl Package for Nes>::init -> Result<()> with Ok(())
-1	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::supports	delete ! in <impl Package for Nes>::supports
-1	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::supports	replace <impl Package for Nes>::supports -> bool with false
-1	missed	cli/src/adapters/nes.rs	<impl Package for Nes>::supports	replace <impl Package for Nes>::supports -> bool with true
-2	missed	cli/src/adapters/nes.rs	continue_resolved_search	replace != with == in continue_resolved_search
-1	missed	cli/src/adapters/nes.rs	continue_resolved_search	replace - with + in continue_resolved_search
-1	missed	cli/src/adapters/nes.rs	continue_resolved_search	replace - with / in continue_resolved_search
-1	missed	cli/src/adapters/nes.rs	continue_resolved_search	replace || with && in continue_resolved_search
-3	missed	cli/src/adapters/nes.rs	execute_prepared	delete ! in execute_prepared
-2	missed	cli/src/adapters/nes.rs	execute_prepared	replace == with != in execute_prepared
-1	missed	cli/src/adapters/nes.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/nes.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/nes.rs	execute_prepared	replace || with && in execute_prepared
-1	missed	cli/src/adapters/nes.rs	record_witness	replace != with == in record_witness
-1	missed	cli/src/adapters/nes.rs	replay	replace == with != in replay
-1	missed	cli/src/adapters/nes.rs	replay	replace replay -> Result<serde_json::Value> with Ok(Default::default())
-1	missed	cli/src/adapters/nes.rs	saved	delete ! in saved
-1	missed	cli/src/adapters/nes.rs	saved	delete match arm Operation::Inspect in saved
-1	missed	cli/src/adapters/nes.rs	saved	delete match arm Operation::Timeline in saved
-2	missed	cli/src/adapters/nes.rs	saved	replace != with == in saved
-2	missed	cli/src/adapters/nes.rs	saved	replace == with != in saved
-2	missed	cli/src/adapters/nes.rs	saved	replace || with && in saved
-1	missed	cli/src/adapters/nes.rs	saved_resolved	delete ! in saved_resolved
-3	missed	cli/src/adapters/nes.rs	saved_resolved	replace != with == in saved_resolved
-1	missed	cli/src/adapters/nes.rs	saved_resolved	replace && with || in saved_resolved
-3	missed	cli/src/adapters/nes.rs	saved_resolved	replace == with != in saved_resolved
-3	missed	cli/src/adapters/nes.rs	saved_resolved	replace || with && in saved_resolved
-1	missed	cli/src/adapters/nes.rs	validate_runner	replace != with == in validate_runner
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::execute	replace <impl Package for Nested>::execute -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::execute	replace <impl Package for Nested>::execute -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::execute	replace == with != in <impl Package for Nested>::execute
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::init	replace <impl Package for Nested>::init -> Result<()> with Ok(())
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::name	replace <impl Package for Nested>::name -> &'static str with ""
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::name	replace <impl Package for Nested>::name -> &'static str with "xyzzy"
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::normalize	delete ! in <impl Package for Nested>::normalize
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::normalize	replace <impl Package for Nested>::normalize -> Result<()> with Ok(())
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::semantic_outcome	replace <impl Package for Nested>::semantic_outcome -> Result<serde_json::Value> with Ok(Default::default())
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::supports	replace <impl Package for Nested>::supports -> bool with false
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::supports	replace <impl Package for Nested>::supports -> bool with true
-1	missed	cli/src/adapters/nested.rs	<impl Package for Nested>::validate_runner	replace <impl Package for Nested>::validate_runner -> Result<()> with Ok(())
-2	missed	cli/src/adapters/nested.rs	execute	replace execute -> Result<u8> with Ok(0)
-2	missed	cli/src/adapters/nested.rs	execute	replace execute -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/nested.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/nested.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/nested.rs	execute_ready	delete ! in execute_ready
-1	missed	cli/src/adapters/nested.rs	execute_ready	replace != with == in execute_ready
-1	missed	cli/src/adapters/nested.rs	execute_ready	replace && with || in execute_ready
-1	missed	cli/src/adapters/nested.rs	execute_ready	replace execute_ready -> Result<u8> with Ok(0)
-1	missed	cli/src/adapters/nested.rs	execute_ready	replace execute_ready -> Result<u8> with Ok(1)
-1	missed	cli/src/adapters/nested.rs	saved_replay_inputs	replace != with == in saved_replay_inputs
-3	missed	cli/src/adapters/nested.rs	validate_runner	replace != with == in validate_runner
-1	missed	cli/src/adapters/nested.rs	validate_runner	replace && with || in validate_runner
-1	missed	cli/src/adapters/nested.rs	validate_runner	replace validate_runner -> Result<()> with Ok(())
-1	missed	cli/src/adapters/nested.rs	validate_runner	replace || with && in validate_runner
-1	missed	cli/src/config.rs	Config::validate	replace > with >= in Config::validate
-1	missed	cli/src/config.rs	Config::validate	replace || with && in Config::validate
-1	missed	cli/src/config.rs	Execution::specified	replace Execution::specified -> bool with false
-1	missed	cli/src/config.rs	Execution::specified	replace Execution::specified -> bool with true
-2	missed	cli/src/config.rs	Execution::specified	replace || with && in Execution::specified
-1	missed	cli/src/config.rs	Source::load_with_runner	replace && with || in Source::load_with_runner
-1	missed	cli/src/config.rs	Source::specified	replace Source::specified -> bool with false
-1	missed	cli/src/config.rs	Source::specified	replace Source::specified -> bool with true
-3	missed	cli/src/config.rs	Source::specified	replace || with && in Source::specified
-1	missed	cli/src/config.rs	duration	replace > with >= in duration
-1	missed	cli/src/config.rs	resolve_input	replace || with && in resolve_input
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	delete match arm "aarch64" in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	delete match arm "x86_64" in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	replace != with == in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	replace & with ^ in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	replace & with | in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	replace && with || in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	replace &= with |= in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	replace << with >> in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::current	replace >= with < in CpuIdentity::current
-1	missed	cli/src/cpu_replay.rs	CpuIdentity::hybrid_topology	replace > with >= in CpuIdentity::hybrid_topology
-1	missed	cli/src/cpu_replay.rs	parse_macos	replace && with || in parse_macos
-7	missed	cli/src/cpu_replay.rs	warning	replace || with && in warning
-3	missed	cli/src/frontend.rs	execute	delete ! in execute
-1	missed	cli/src/frontend.rs	execute	delete field actions from struct Request expression in execute
-2	missed	cli/src/frontend.rs	execute	delete field budget from struct Request expression in execute
-3	missed	cli/src/frontend.rs	execute	delete field config from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field contains from struct Request expression in execute
-6	missed	cli/src/frontend.rs	execute	delete field destination from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field exec from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field exec_file from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field explain from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field input from struct config::Workload expression in execute
-2	missed	cli/src/frontend.rs	execute	delete field jobs from struct Request expression in execute
-2	missed	cli/src/frontend.rs	execute	delete field json from struct Request expression in execute
-3	missed	cli/src/frontend.rs	execute	delete field offline from struct Request expression in execute
-8	missed	cli/src/frontend.rs	execute	delete field operation from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field package from struct config::Workload expression in execute
-2	missed	cli/src/frontend.rs	execute	delete field point from struct Request expression in execute
-5	missed	cli/src/frontend.rs	execute	delete field selection from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field shell from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field skip_shrink from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute	delete field stop from struct Request expression in execute
-1	missed	cli/src/frontend.rs	execute_debug	delete field actions from struct Request expression in execute_debug
-1	missed	cli/src/frontend.rs	execute_debug	delete field command from struct Request expression in execute_debug
-1	missed	cli/src/frontend.rs	execute_debug	delete field config from struct Request expression in execute_debug
-1	missed	cli/src/frontend.rs	execute_debug	delete field console from struct Request expression in execute_debug
-2	missed	cli/src/frontend.rs	execute_debug	delete field destination from struct Request expression in execute_debug
-1	missed	cli/src/frontend.rs	execute_debug	delete field offline from struct Request expression in execute_debug
-2	missed	cli/src/frontend.rs	execute_debug	delete field operation from struct Request expression in execute_debug
-2	missed	cli/src/frontend.rs	execute_debug	delete field repeat from struct Request expression in execute_debug
-1	missed	cli/src/frontend.rs	execute_debug	delete field selection from struct Request expression in execute_debug
-1	missed	cli/src/frontend.rs	execute_debug	replace execute_debug -> Result<u8> with Ok(0)
-1	missed	cli/src/frontend.rs	execute_debug	replace execute_debug -> Result<u8> with Ok(1)
-1	missed	cli/src/frontend.rs	main	delete ! in main
-1	missed	cli/src/guarded.rs	execute	delete match arm "faults" in execute
-1	missed	cli/src/guarded.rs	execute	delete match arm "nes" in execute
-1	missed	cli/src/guarded.rs	execute	delete match arm "nested" in execute
-5	missed	cli/src/guarded.rs	execute	replace != with == in execute
-3	missed	cli/src/guarded.rs	execute	replace && with || in execute
-7	missed	cli/src/guarded.rs	execute	replace == with != in execute
-1	missed	cli/src/guarded.rs	execute	replace execute -> config::Result<u8> with Ok(0)
-1	missed	cli/src/guarded.rs	execute	replace execute -> config::Result<u8> with Ok(1)
-3	missed	cli/src/guarded.rs	execute	replace || with && in execute
-1	missed	cli/src/guarded.rs	main	replace main -> std::process::ExitCode with Default::default()
-1	missed	cli/src/handoff.rs	<impl Write for RecordWriter>::flush	replace <impl Write for RecordWriter>::flush -> std::io::Result<()> with Ok(())
-1	missed	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace += with *= in <impl Write for RecordWriter>::write
-1	missed	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace - with + in <impl Write for RecordWriter>::write
-1	missed	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace - with / in <impl Write for RecordWriter>::write
-1	missed	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace > with == in <impl Write for RecordWriter>::write
-1	missed	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace > with >= in <impl Write for RecordWriter>::write
-1	missed	cli/src/handoff.rs	Prepared::resolve_saved	replace Prepared::resolve_saved -> Result<()> with Ok(())
-3	missed	cli/src/handoff.rs	Record::accept	delete ! in Record::accept
-6	missed	cli/src/handoff.rs	Record::accept	replace != with == in Record::accept
-1	missed	cli/src/handoff.rs	Record::accept	replace & with ^ in Record::accept
-1	missed	cli/src/handoff.rs	Record::accept	replace & with | in Record::accept
-2	missed	cli/src/handoff.rs	Record::accept	replace == with != in Record::accept
-2	missed	cli/src/handoff.rs	Record::accept	replace > with == in Record::accept
-2	missed	cli/src/handoff.rs	Record::accept	replace > with >= in Record::accept
-20	missed	cli/src/handoff.rs	Record::accept	replace || with && in Record::accept
-1	missed	cli/src/handoff.rs	Record::read	replace + with * in Record::read
-1	missed	cli/src/handoff.rs	Record::read	replace + with - in Record::read
-1	missed	cli/src/handoff.rs	Record::read	replace > with == in Record::read
-2	missed	cli/src/handoff.rs	Record::read	replace > with >= in Record::read
-3	missed	cli/src/handoff.rs	validate_request_config	replace || with && in validate_request_config
-1	missed	cli/src/handoff.rs	validate_request_inputs	replace && with || in validate_request_inputs
-2	missed	cli/src/host.rs	sysctl_value	delete ! in sysctl_value
-1	missed	cli/src/host.rs	sysctl_value	replace sysctl_value -> Option<String> with None
-1	missed	cli/src/host.rs	sysctl_value	replace sysctl_value -> Option<String> with Some("xyzzy".into())
-1	missed	cli/src/host.rs	sysctl_value	replace sysctl_value -> Option<String> with Some(String::new())
-1	missed	cli/src/host_boundary.rs	call_host	replace call_host -> Result<u8> with Ok(0)
-1	missed	cli/src/host_boundary.rs	call_host	replace call_host -> Result<u8> with Ok(1)
-1	missed	cli/src/host_boundary.rs	enter_prepared_host	replace enter_prepared_host -> Result<u8> with Ok(0)
-1	missed	cli/src/host_boundary.rs	enter_prepared_host	replace enter_prepared_host -> Result<u8> with Ok(1)
-1	missed	cli/src/host_boundary.rs	enter_strict_host	replace enter_strict_host -> Result<u8> with Ok(0)
-1	missed	cli/src/host_boundary.rs	enter_strict_host	replace enter_strict_host -> Result<u8> with Ok(1)
-1	missed	cli/src/host_boundary.rs	packaged_host	delete ! in packaged_host
-1	missed	cli/src/host_boundary.rs	packaged_host	replace packaged_host -> Result<PathBuf> with Ok(Default::default())
-1	missed	cli/src/host_boundary.rs	probe_host	replace != with == in probe_host
-1	missed	cli/src/host_boundary.rs	probe_host	replace probe_host -> Result<()> with Ok(())
-1	missed	cli/src/host_boundary.rs	sealed_host	delete ! in sealed_host
-2	missed	cli/src/host_boundary.rs	sealed_host	replace != with == in sealed_host
-1	missed	cli/src/host_boundary.rs	sealed_host	replace && with || in sealed_host
-4	missed	cli/src/host_boundary.rs	sealed_host	replace == with != in sealed_host
-6	missed	cli/src/host_boundary.rs	sealed_host	replace | with & in sealed_host
-1	missed	cli/src/host_boundary.rs	sealed_host	replace || with && in sealed_host
-1	missed	cli/src/host_identity.rs	installed_binary_hint	replace installed_binary_hint -> Option<PathBuf> with None
-1	missed	cli/src/host_identity.rs	installed_binary_hint	replace installed_binary_hint -> Option<PathBuf> with Some(Default::default())
-1	missed	cli/src/host_identity.rs	require_strict_host	replace require_strict_host -> Result<()> with Ok(())
-1	missed	cli/src/native.rs	<impl Runner for Guarded>::replay	replace <impl Runner for Guarded>::replay -> Result<serde_json::Value> with Ok(Default::default())
-1	missed	cli/src/native.rs	<impl Runner for Native>::replay	replace <impl Runner for Native>::replay -> Result<serde_json::Value> with Ok(Default::default())
-1	missed	cli/src/oci/mod.rs	application_output	replace + with * in application_output
-2	missed	cli/src/oci/mod.rs	application_output	replace + with - in application_output
-3	missed	cli/src/oci/mod.rs	application_output	replace == with != in application_output
-1	missed	cli/src/oci/mod.rs	equivalent_record	replace || with && in equivalent_record
-1	missed	cli/src/package.rs	Package::semantic_outcome	replace Package::semantic_outcome -> Result<serde_json::Value> with Ok(Default::default())
-1	missed	cli/src/preparation.rs	collect_profile	replace & with ^ in collect_profile
-1	missed	cli/src/preparation.rs	collect_profile	replace & with | in collect_profile
-1	missed	cli/src/preparation.rs	collect_profile	replace > with < in collect_profile
-1	missed	cli/src/preparation.rs	collect_profile	replace > with == in collect_profile
-1	missed	cli/src/preparation.rs	collect_profile	replace > with >= in collect_profile
-1	missed	cli/src/preparation.rs	collect_profile	replace collect_profile -> Result<()> with Ok(())
-5	missed	cli/src/preparation.rs	execute	delete ! in execute
-1	missed	cli/src/preparation.rs	execute	delete match arm "faults" in execute
-1	missed	cli/src/preparation.rs	execute	delete match arm "nes" in execute
-1	missed	cli/src/preparation.rs	execute	delete match arm "nested" in execute
-3	missed	cli/src/preparation.rs	execute	replace && with || in execute
-6	missed	cli/src/preparation.rs	execute	replace == with != in execute
-1	missed	cli/src/preparation.rs	execute	replace execute -> Result<u8> with Ok(0)
-1	missed	cli/src/preparation.rs	execute	replace execute -> Result<u8> with Ok(1)
-6	missed	cli/src/preparation.rs	execute	replace || with && in execute
-1	missed	cli/src/runners.rs	consonance	delete ! in consonance
-1	missed	cli/src/runners.rs	resolve	delete ! in resolve
-1	missed	cli/src/runners.rs	resolve	replace resolve -> Result<()> with Ok(())
-1	missed	cli/src/runners.rs	store_consonance	replace store_consonance -> Result<()> with Ok(())
-1	missed	cli/src/runs.rs	Destination::create	replace || with && in Destination::create
-1	missed	cli/src/runs.rs	Manifest::inherit_verified	delete ! in Manifest::inherit_verified
-1	missed	cli/src/runs.rs	checkpoint_record_unbound	replace > with >= in checkpoint_record_unbound
-1	missed	cli/src/runtime.rs	acquire	replace acquire -> Result<PathBuf> with Ok(Default::default())
-1	missed	cli/src/runtime.rs	acquire	replace match guard destination.join(".complete").is_file() with false in acquire
-1	missed	cli/src/runtime.rs	acquire	replace match guard destination.join(".complete").is_file() with true in acquire
-1	missed	cli/src/runtime.rs	build_root	replace build_root -> Result<PathBuf> with Ok(Default::default())
-1	missed	cli/src/runtime.rs	build_runtime	delete ! in build_runtime
-1	missed	cli/src/runtime.rs	build_runtime	replace build_runtime -> Result<()> with Ok(())
-1	missed	cli/src/runtime.rs	cache_dir	replace cache_dir -> Option<PathBuf> with None
-1	missed	cli/src/runtime.rs	cache_dir	replace cache_dir -> Option<PathBuf> with Some(Default::default())
-1	missed	cli/src/runtime.rs	checkout	replace checkout -> Option<PathBuf> with None
-1	missed	cli/src/runtime.rs	checkout	replace checkout -> Option<PathBuf> with Some(Default::default())
-1	missed	cli/src/runtime.rs	choose	replace choose -> Result<Backend> with Ok(Default::default())
-2	missed	cli/src/runtime.rs	choose_for	replace match guard linux with true in choose_for
-1	missed	cli/src/runtime.rs	choose_for	replace match guard matches!(host, Hypervisor::Kvm) with true in choose_for
-1	missed	cli/src/runtime.rs	data_dir	replace data_dir -> Result<PathBuf> with Ok(Default::default())
-1	missed	cli/src/runtime.rs	fetch	delete ! in fetch
-1	missed	cli/src/runtime.rs	fetch	replace fetch -> Result<()> with Ok(())
-1	missed	cli/src/runtime.rs	paired_files	replace paired_files -> bool with true
-1	missed	cli/src/runtime.rs	paired_files	replace || with && in paired_files
-1	missed	cli/src/runtime.rs	resolve	replace != with == in resolve
-1	missed	cli/src/runtime.rs	resolve	replace && with || in resolve
-2	missed	cli/src/runtime.rs	resolve	replace == with != in resolve
-1	missed	cli/src/runtime.rs	resolve	replace match guard cfg!(target_os = "linux") with false in resolve
-1	missed	cli/src/runtime.rs	resolve	replace match guard cfg!(target_os = "linux") with true in resolve
-1	missed	cli/src/runtime.rs	resolve	replace resolve -> Result<()> with Ok(())
-1	missed	cli/src/runtime.rs	resolve	replace || with && in resolve
-1	missed	cli/src/runtime.rs	unpack_verified	delete ! in unpack_verified
-5	missed	cli/src/runtime.rs	validate_captured_runtime	replace != with == in validate_captured_runtime
-1	missed	cli/src/runtime.rs	validate_captured_runtime	replace == with != in validate_captured_runtime
-1	missed	cli/src/runtime.rs	validate_captured_runtime	replace validate_captured_runtime -> Result<()> with Ok(())
-4	missed	cli/src/runtime.rs	validate_captured_runtime	replace || with && in validate_captured_runtime
-1	missed	cli/src/runtime.rs	verify_runtime_pair	replace * with + in verify_runtime_pair
-1	missed	cli/src/runtime.rs	verify_runtime_pair	replace * with / in verify_runtime_pair
-1	missed	cli/src/selection.rs	Point::resolve	replace == with != in Point::resolve
-1	missed	cli/src/selection.rs	Point::specified	replace Point::specified -> bool with false
-2	missed	cli/src/selection.rs	Point::specified	replace || with && in Point::specified
-1	missed	cli/src/workflow.rs	archive_entries	replace archive_entries -> Result<u8> with Ok(0)
-1	missed	cli/src/workflow.rs	archive_entries	replace archive_entries -> Result<u8> with Ok(1)
-1	missed	cli/src/workflow.rs	diff	replace != with == in diff
-1	missed	cli/src/workflow.rs	diff	replace diff -> Result<u8> with Ok(0)
-1	missed	cli/src/workflow.rs	diff	replace diff -> Result<u8> with Ok(1)
-1	missed	cli/src/workflow.rs	list	delete ! in list
-1	missed	cli/src/workflow.rs	list	replace list -> Result<u8> with Ok(0)
-1	missed	cli/src/workflow.rs	list	replace list -> Result<u8> with Ok(1)
-1	missed	cli/src/workflow.rs	list	replace match guard matches!(m.mode.as_str(), "search" | "branch") with false in list
-1	missed	cli/src/workflow.rs	list	replace match guard matches!(m.mode.as_str(), "search" | "branch") with true in list
-1	missed	cli/src/workflow.rs	saved	delete ! in saved
-2	missed	cli/src/workflow.rs	saved	replace != with == in saved
-1	missed	cli/src/workflow.rs	saved	replace && with || in saved
+1	cli/src/adapters/faults/config.rs	Config::resolve_paths	replace && with || in Config::resolve_paths
+1	cli/src/adapters/faults/config.rs	Config::resolve_paths	replace Config::resolve_paths with ()
+1	cli/src/adapters/faults/config.rs	Config::resolve_paths	replace || with && in Config::resolve_paths
+1	cli/src/adapters/faults/config.rs	Explain::guest_paths	replace + with * in Explain::guest_paths
+1	cli/src/adapters/faults/config.rs	Explain::guest_paths	replace < with <= in Explain::guest_paths
+1	cli/src/adapters/faults/config.rs	resolve	replace resolve -> Result<()> with Ok(())
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field copies_finished from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field data from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field error from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field history from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field history_finished from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field logs from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field settled from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field skipped from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field step from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	delete field uptime from struct Observed expression in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	replace != with == in Worker<'_>::probe
+1	cli/src/adapters/faults/explain.rs	Worker<'_>::probe	replace Worker<'_>::probe with ()
+1	cli/src/adapters/faults/explain.rs	collapse	replace && with || in collapse
+1	cli/src/adapters/faults/explain.rs	data_changes	replace || with && in data_changes
+1	cli/src/adapters/faults/explain.rs	decode	delete match arm b'+' in decode
+1	cli/src/adapters/faults/explain.rs	decode	delete match arm b'/' in decode
+1	cli/src/adapters/faults/explain.rs	decode	replace | with ^ in decode
+1	cli/src/adapters/faults/explain.rs	excerpts	replace - with + in excerpts
+1	cli/src/adapters/faults/explain.rs	excerpts	replace < with <= in excerpts
+1	cli/src/adapters/faults/explain.rs	excerpts	replace || with && in excerpts
+1	cli/src/adapters/faults/explain.rs	explain	replace explain -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/explain.rs	explain	replace explain -> Result<u8> with Ok(1)
+2	cli/src/adapters/faults/explain.rs	explain_saved	delete ! in explain_saved
+2	cli/src/adapters/faults/explain.rs	explain_saved	replace && with || in explain_saved
+1	cli/src/adapters/faults/explain.rs	explain_saved	replace + with * in explain_saved
+1	cli/src/adapters/faults/explain.rs	explain_saved	replace + with - in explain_saved
+1	cli/src/adapters/faults/explain.rs	explain_saved	replace explain_saved -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/explain.rs	explain_saved	replace explain_saved -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/explain.rs	explain_saved	replace || with && in explain_saved
+1	cli/src/adapters/faults/explain.rs	explanation	delete match arm None in explanation
+1	cli/src/adapters/faults/explain.rs	explanation	replace - with + in explanation
+1	cli/src/adapters/faults/explain.rs	explanation	replace - with / in explanation
+1	cli/src/adapters/faults/explain.rs	hex	replace hex -> String with "xyzzy".into()
+1	cli/src/adapters/faults/explain.rs	hex	replace hex -> String with String::new()
+3	cli/src/adapters/faults/explain.rs	host_history	delete ! in host_history
+1	cli/src/adapters/faults/explain.rs	host_history	replace && with || in host_history
+1	cli/src/adapters/faults/explain.rs	probe_all	replace == with != in probe_all
+1	cli/src/adapters/faults/explain.rs	render	delete ! in render
+1	cli/src/adapters/faults/explain.rs	render	delete match arm (Some(before), Some(replays)) in render
+1	cli/src/adapters/faults/explain.rs	render	replace > with < in render
+1	cli/src/adapters/faults/explain.rs	render	replace > with == in render
+1	cli/src/adapters/faults/explain.rs	render	replace > with >= in render
+1	cli/src/adapters/faults/explain.rs	render	replace match guard explanation.settings.history.is_none() with false in render
+1	cli/src/adapters/faults/explain.rs	render	replace match guard explanation.settings.history.is_none() with true in render
+1	cli/src/adapters/faults/explain.rs	replay_one	replace || with && in replay_one
+1	cli/src/adapters/faults/explain.rs	script	replace && with || in script
+1	cli/src/adapters/faults/explain.rs	spans	replace > with >= in spans
+2	cli/src/adapters/faults/explain.rs	template	replace && with || in template
+1	cli/src/adapters/faults/investigate.rs	branch	replace branch -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/investigate.rs	branch	replace branch -> Result<u8> with Ok(1)
+3	cli/src/adapters/faults/investigate.rs	branch_saved	delete ! in branch_saved
+1	cli/src/adapters/faults/investigate.rs	branch_saved	delete match arm (None, None) in branch_saved
+1	cli/src/adapters/faults/investigate.rs	branch_saved	delete match arm (None, Some(path)) in branch_saved
+1	cli/src/adapters/faults/investigate.rs	branch_saved	delete match arm (Some(text), None) in branch_saved
+1	cli/src/adapters/faults/investigate.rs	branch_saved	replace != with == in branch_saved
+2	cli/src/adapters/faults/investigate.rs	branch_saved	replace && with || in branch_saved
+2	cli/src/adapters/faults/investigate.rs	branch_saved	replace == with != in branch_saved
+2	cli/src/adapters/faults/investigate.rs	branch_saved	replace > with < in branch_saved
+2	cli/src/adapters/faults/investigate.rs	branch_saved	replace > with == in branch_saved
+2	cli/src/adapters/faults/investigate.rs	branch_saved	replace > with >= in branch_saved
+1	cli/src/adapters/faults/investigate.rs	branch_saved	replace branch_saved -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/investigate.rs	branch_saved	replace branch_saved -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/investigate.rs	branch_saved	replace || with && in branch_saved
+1	cli/src/adapters/faults/investigate.rs	bug_index	replace < with <= in bug_index
+1	cli/src/adapters/faults/investigate.rs	bug_index	replace bug_index -> Result<usize> with Ok(0)
+1	cli/src/adapters/faults/investigate.rs	inspect	delete ! in inspect
+1	cli/src/adapters/faults/investigate.rs	inspect	replace > with < in inspect
+1	cli/src/adapters/faults/investigate.rs	inspect	replace > with == in inspect
+1	cli/src/adapters/faults/investigate.rs	inspect	replace > with >= in inspect
+2	cli/src/adapters/faults/investigate.rs	logs	delete ! in logs
+2	cli/src/adapters/faults/investigate.rs	logs	replace && with || in logs
+1	cli/src/adapters/faults/investigate.rs	logs	replace == with != in logs
+1	cli/src/adapters/faults/investigate.rs	logs	replace match guard selection.finding.is_none() && !point.specified() && path.join("terminal.log").is_file() with false in logs
+1	cli/src/adapters/faults/investigate.rs	logs	replace match guard selection.finding.is_none() && !point.specified() && path.join("terminal.log").is_file() with true in logs
+1	cli/src/adapters/faults/investigate.rs	prefix	replace != with == in prefix
+1	cli/src/adapters/faults/investigate.rs	prefix	replace > with < in prefix
+1	cli/src/adapters/faults/investigate.rs	prefix	replace > with == in prefix
+1	cli/src/adapters/faults/investigate.rs	prefix	replace > with >= in prefix
+1	cli/src/adapters/faults/investigate.rs	prefix	replace prefix -> Result<Vec<FaultAction>> with Ok(vec![])
+1	cli/src/adapters/faults/investigate.rs	replay_saved	delete ! in replay_saved
+1	cli/src/adapters/faults/investigate.rs	replay_saved	replace != with == in replay_saved
+2	cli/src/adapters/faults/investigate.rs	replay_saved	replace && with || in replay_saved
+2	cli/src/adapters/faults/investigate.rs	replay_saved	replace == with != in replay_saved
+2	cli/src/adapters/faults/investigate.rs	replay_saved	replace || with && in replay_saved
+1	cli/src/adapters/faults/investigate.rs	timeline	replace <= with > in timeline
+1	cli/src/adapters/faults/investigate.rs	timeline	replace == with != in timeline
+1	cli/src/adapters/faults/investigate.rs	trajectory	replace || with && in trajectory
+1	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::execute	replace match guard request.selection.is_none() with false in <impl Package for Faults>::execute
+1	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::execute	replace match guard request.selection.is_none() with true in <impl Package for Faults>::execute
+1	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::semantic_outcome	replace <impl Package for Faults>::semantic_outcome -> Result<serde_json::Value> with Ok(Default::default())
+1	cli/src/adapters/faults/mod.rs	<impl Package for Faults>::validate_runner	replace <impl Package for Faults>::validate_runner -> Result<()> with Ok(())
+1	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Branch in execute_prepared
+1	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Explain in execute_prepared
+1	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Replay in execute_prepared
+1	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Run in execute_prepared
+1	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Search | Operation::Resume in execute_prepared
+1	cli/src/adapters/faults/mod.rs	execute_prepared	delete match arm Operation::Shrink in execute_prepared
+1	cli/src/adapters/faults/mod.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/mod.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/mod.rs	execute_prepared	replace match guard request.selection.is_none() with false in execute_prepared
+1	cli/src/adapters/faults/mod.rs	execute_prepared	replace match guard request.selection.is_none() with true in execute_prepared
+1	cli/src/adapters/faults/mod.rs	requested_execution_mode	replace match guard config.uml_profile.is_some() with false in requested_execution_mode
+1	cli/src/adapters/faults/mod.rs	requested_execution_mode	replace match guard config.uml_profile.is_some() with true in requested_execution_mode
+1	cli/src/adapters/faults/mod.rs	worker	replace == with != in worker
+1	cli/src/adapters/faults/mod.rs	worker	replace worker -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/mod.rs	worker	replace worker -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/prepare.rs	checked	delete ! in checked
+1	cli/src/adapters/faults/prepare.rs	checked	replace checked -> Result<()> with Ok(())
+1	cli/src/adapters/faults/prepare.rs	container_tool	replace container_tool -> Result<&'static str> with Ok("")
+1	cli/src/adapters/faults/prepare.rs	container_tool	replace container_tool -> Result<&'static str> with Ok("xyzzy")
+1	cli/src/adapters/faults/prepare.rs	init	delete ! in init
+1	cli/src/adapters/faults/prepare.rs	init	delete match arm Some(Language::Java) in init
+1	cli/src/adapters/faults/prepare.rs	init	delete match arm Some(Language::Python) in init
+1	cli/src/adapters/faults/prepare.rs	init	replace match guard !parent.as_os_str().is_empty() with false in init
+1	cli/src/adapters/faults/prepare.rs	init	replace match guard !parent.as_os_str().is_empty() with true in init
+1	cli/src/adapters/faults/prepare.rs	init	replace match guard is_dockerfile(Path::new(input)) with true in init
+1	cli/src/adapters/faults/prepare.rs	init	replace match guard language.is_none() with false in init
+1	cli/src/adapters/faults/prepare.rs	init	replace match guard language.is_none() with true in init
+1	cli/src/adapters/faults/prepare.rs	init	replace || with && in init
+1	cli/src/adapters/faults/prepare.rs	is_dockerfile	replace && with || in is_dockerfile
+1	cli/src/adapters/faults/prepare.rs	is_dockerfile	replace is_dockerfile -> bool with true
+2	cli/src/adapters/faults/prepare.rs	is_dockerfile	replace || with && in is_dockerfile
+1	cli/src/adapters/faults/prepare.rs	language	delete ! in language
+1	cli/src/adapters/faults/prepare.rs	language	delete match arm [] in language
+1	cli/src/adapters/faults/prepare.rs	language	delete match arm [one] in language
+1	cli/src/adapters/faults/prepare.rs	language	replace && with || in language
+1	cli/src/adapters/faults/prepare.rs	language	replace == with != in language
+1	cli/src/adapters/faults/prepare.rs	prune	delete ! in prune
+1	cli/src/adapters/faults/prepare.rs	prune	delete match arm toml::Value::Array(values) in prune
+1	cli/src/adapters/faults/prepare.rs	prune	delete match arm toml::Value::Table(values) in prune
+1	cli/src/adapters/faults/prepare.rs	prune	replace prune with ()
+3	cli/src/adapters/faults/prepare.rs	recipe	delete ! in recipe
+1	cli/src/adapters/faults/prepare.rs	recipe	delete match arm Language::C in recipe
+1	cli/src/adapters/faults/prepare.rs	recipe	delete match arm Language::Go in recipe
+1	cli/src/adapters/faults/prepare.rs	recipe	delete match arm Language::Rust in recipe
+2	cli/src/adapters/faults/prepare.rs	recipe	replace == with != in recipe
+1	cli/src/adapters/faults/prepare.rs	recipe	replace recipe -> Result<String> with Ok("xyzzy".into())
+1	cli/src/adapters/faults/prepare.rs	recipe	replace recipe -> Result<String> with Ok(String::new())
+1	cli/src/adapters/faults/prepare.rs	recipe	replace || with && in recipe
+1	cli/src/adapters/faults/prepare.rs	relative	replace match guard inner.as_os_str().is_empty() with false in relative
+1	cli/src/adapters/faults/prepare.rs	relative	replace match guard inner.as_os_str().is_empty() with true in relative
+2	cli/src/adapters/faults/prepare.rs	run	delete ! in run
+1	cli/src/adapters/faults/prepare.rs	run	replace && with || in run
+2	cli/src/adapters/faults/prepare.rs	run	replace == with != in run
+1	cli/src/adapters/faults/prepare.rs	run	replace run -> Result<serde_json::Value> with Ok(Default::default())
+1	cli/src/adapters/faults/prepare.rs	runtime_image	delete ! in runtime_image
+1	cli/src/adapters/faults/prepare.rs	runtime_image	replace && with || in runtime_image
+1	cli/src/adapters/faults/prepare.rs	runtime_image	replace match guard output.status.success() && !tag.is_empty() with false in runtime_image
+1	cli/src/adapters/faults/prepare.rs	runtime_image	replace match guard output.status.success() && !tag.is_empty() with true in runtime_image
+1	cli/src/adapters/faults/prepare.rs	runtime_image	replace runtime_image -> Result<String> with Ok("xyzzy".into())
+1	cli/src/adapters/faults/prepare.rs	runtime_image	replace runtime_image -> Result<String> with Ok(String::new())
+1	cli/src/adapters/faults/prepare.rs	sdk	replace sdk -> Result<PathBuf> with Ok(Default::default())
+1	cli/src/adapters/faults/runs.rs	Manifest::fault_artifacts	delete ! in Manifest::fault_artifacts
+1	cli/src/adapters/faults/runs.rs	Manifest::save	replace == with != in Manifest::save
+2	cli/src/adapters/faults/runs.rs	Manifest::uml_profile_identity	replace != with == in Manifest::uml_profile_identity
+1	cli/src/adapters/faults/runs.rs	Manifest::verify	delete match arm (None, false) in Manifest::verify
+1	cli/src/adapters/faults/shrink.rs	faults	replace faults -> usize with 0
+1	cli/src/adapters/faults/shrink.rs	faults	replace faults -> usize with 1
+1	cli/src/adapters/faults/shrink.rs	shrink	replace shrink -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/shrink.rs	shrink	replace shrink -> Result<u8> with Ok(1)
+2	cli/src/adapters/faults/shrink.rs	shrink_into	delete ! in shrink_into
+1	cli/src/adapters/faults/shrink.rs	shrink_into	replace || with && in shrink_into
+1	cli/src/adapters/faults/shrink.rs	shrink_saved	replace shrink_saved -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/shrink.rs	shrink_saved	replace shrink_saved -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/shrink.rs	source	delete ! in source
+1	cli/src/adapters/faults/shrink.rs	ticks	replace ticks -> u64 with 0
+1	cli/src/adapters/faults/shrink.rs	ticks	replace ticks -> u64 with 1
+1	cli/src/adapters/faults/terminal.rs	<impl Drop for InputMode>::drop	replace <impl Drop for InputMode>::drop with ()
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::send	replace + with - in Connection<'a>::send
+2	cli/src/adapters/faults/terminal.rs	Connection<'a>::send	replace >= with < in Connection<'a>::send
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::send	replace Connection<'a>::send -> Result<()> with Ok(())
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::step	replace Connection<'a>::step -> Result<()> with Ok(())
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	delete ! in Connection<'a>::wait
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace + with - in Connection<'a>::wait
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace >= with < in Connection<'a>::wait
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace Connection<'a>::wait -> Result<i32> with Ok(-1)
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace Connection<'a>::wait -> Result<i32> with Ok(0)
+1	cli/src/adapters/faults/terminal.rs	Connection<'a>::wait	replace Connection<'a>::wait -> Result<i32> with Ok(1)
+1	cli/src/adapters/faults/terminal.rs	capture	replace capture -> Result<i32> with Ok(-1)
+1	cli/src/adapters/faults/terminal.rs	capture	replace capture -> Result<i32> with Ok(0)
+1	cli/src/adapters/faults/terminal.rs	capture	replace capture -> Result<i32> with Ok(1)
+2	cli/src/adapters/faults/terminal.rs	execute	delete ! in execute
+1	cli/src/adapters/faults/terminal.rs	execute	replace == with != in execute
+1	cli/src/adapters/faults/terminal.rs	execute	replace execute -> Result<i32> with Ok(-1)
+1	cli/src/adapters/faults/terminal.rs	execute	replace execute -> Result<i32> with Ok(0)
+1	cli/src/adapters/faults/terminal.rs	execute	replace execute -> Result<i32> with Ok(1)
+1	cli/src/adapters/faults/terminal.rs	execute	replace match guard e.kind() == io::ErrorKind::Interrupted with false in execute
+1	cli/src/adapters/faults/terminal.rs	execute	replace match guard e.kind() == io::ErrorKind::Interrupted with true in execute
+1	cli/src/adapters/faults/terminal.rs	run_script	replace > with < in run_script
+1	cli/src/adapters/faults/terminal.rs	run_script	replace > with == in run_script
+1	cli/src/adapters/faults/terminal.rs	run_script	replace > with >= in run_script
+1	cli/src/adapters/faults/terminal.rs	run_script	replace run_script -> Result<i32> with Ok(-1)
+1	cli/src/adapters/faults/terminal.rs	run_script	replace run_script -> Result<i32> with Ok(0)
+1	cli/src/adapters/faults/terminal.rs	run_script	replace run_script -> Result<i32> with Ok(1)
+1	cli/src/adapters/faults/workflow.rs	capture_runtime	replace capture_runtime -> Result<()> with Ok(())
+1	cli/src/adapters/faults/workflow.rs	check	delete ! in check
+3	cli/src/adapters/faults/workflow.rs	check	replace && with || in check
+1	cli/src/adapters/faults/workflow.rs	check	replace check -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/workflow.rs	check	replace check -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/workflow.rs	check	replace match guard builds with false in check
+1	cli/src/adapters/faults/workflow.rs	check	replace match guard builds with true in check
+2	cli/src/adapters/faults/workflow.rs	check	replace || with && in check
+1	cli/src/adapters/faults/workflow.rs	configure	delete ! in configure
+1	cli/src/adapters/faults/workflow.rs	configure	replace configure -> Result<Config> with Ok(Default::default())
+2	cli/src/adapters/faults/workflow.rs	configure	replace || with && in configure
+1	cli/src/adapters/faults/workflow.rs	continue_saved	replace - with + in continue_saved
+1	cli/src/adapters/faults/workflow.rs	continue_saved	replace - with / in continue_saved
+1	cli/src/adapters/faults/workflow.rs	continue_saved	replace <= with > in continue_saved
+2	cli/src/adapters/faults/workflow.rs	report_code	replace > with < in report_code
+1	cli/src/adapters/faults/workflow.rs	report_code	replace report_code -> u8 with 0
+2	cli/src/adapters/faults/workflow.rs	report_code	replace || with && in report_code
+1	cli/src/adapters/faults/workflow.rs	run	delete field actions from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	delete field command from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	delete field config from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	delete field console from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	delete field destination from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	delete field offline from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	delete field operation from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	delete field repeat from struct crate::adapters::Request expression in run
+1	cli/src/adapters/faults/workflow.rs	run	replace run -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/workflow.rs	run	replace run -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/workflow.rs	run_prepared	replace != with == in run_prepared
+1	cli/src/adapters/faults/workflow.rs	run_prepared	replace run_prepared -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/workflow.rs	run_prepared	replace run_prepared -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/workflow.rs	search	replace search -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/workflow.rs	search	replace search -> Result<u8> with Ok(1)
+1	cli/src/adapters/faults/workflow.rs	search_faults	replace == with != in search_faults
+1	cli/src/adapters/faults/workflow.rs	search_prepared	replace search_prepared -> Result<u8> with Ok(0)
+1	cli/src/adapters/faults/workflow.rs	search_prepared	replace search_prepared -> Result<u8> with Ok(1)
+1	cli/src/adapters/mod.rs	dispatch_with_diagnostics	replace == with != in dispatch_with_diagnostics
+1	cli/src/adapters/mod.rs	worker	replace worker -> Result<u8> with Ok(0)
+1	cli/src/adapters/mod.rs	worker	replace worker -> Result<u8> with Ok(1)
+2	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	delete ! in <impl Package for Nes>::execute
+1	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	replace <impl Package for Nes>::execute -> Result<u8> with Ok(0)
+1	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	replace <impl Package for Nes>::execute -> Result<u8> with Ok(1)
+7	cli/src/adapters/nes.rs	<impl Package for Nes>::execute	replace == with != in <impl Package for Nes>::execute
+1	cli/src/adapters/nes.rs	<impl Package for Nes>::init	replace <impl Package for Nes>::init -> Result<()> with Ok(())
+1	cli/src/adapters/nes.rs	<impl Package for Nes>::supports	delete ! in <impl Package for Nes>::supports
+1	cli/src/adapters/nes.rs	<impl Package for Nes>::supports	replace <impl Package for Nes>::supports -> bool with false
+1	cli/src/adapters/nes.rs	<impl Package for Nes>::supports	replace <impl Package for Nes>::supports -> bool with true
+2	cli/src/adapters/nes.rs	continue_resolved_search	replace != with == in continue_resolved_search
+1	cli/src/adapters/nes.rs	continue_resolved_search	replace - with + in continue_resolved_search
+1	cli/src/adapters/nes.rs	continue_resolved_search	replace - with / in continue_resolved_search
+1	cli/src/adapters/nes.rs	continue_resolved_search	replace || with && in continue_resolved_search
+3	cli/src/adapters/nes.rs	execute_prepared	delete ! in execute_prepared
+2	cli/src/adapters/nes.rs	execute_prepared	replace == with != in execute_prepared
+1	cli/src/adapters/nes.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(0)
+1	cli/src/adapters/nes.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(1)
+1	cli/src/adapters/nes.rs	execute_prepared	replace || with && in execute_prepared
+1	cli/src/adapters/nes.rs	record_witness	replace != with == in record_witness
+1	cli/src/adapters/nes.rs	replay	replace == with != in replay
+1	cli/src/adapters/nes.rs	replay	replace replay -> Result<serde_json::Value> with Ok(Default::default())
+1	cli/src/adapters/nes.rs	saved	delete ! in saved
+1	cli/src/adapters/nes.rs	saved	delete match arm Operation::Inspect in saved
+1	cli/src/adapters/nes.rs	saved	delete match arm Operation::Timeline in saved
+2	cli/src/adapters/nes.rs	saved	replace != with == in saved
+2	cli/src/adapters/nes.rs	saved	replace == with != in saved
+2	cli/src/adapters/nes.rs	saved	replace || with && in saved
+1	cli/src/adapters/nes.rs	saved_resolved	delete ! in saved_resolved
+3	cli/src/adapters/nes.rs	saved_resolved	replace != with == in saved_resolved
+1	cli/src/adapters/nes.rs	saved_resolved	replace && with || in saved_resolved
+3	cli/src/adapters/nes.rs	saved_resolved	replace == with != in saved_resolved
+3	cli/src/adapters/nes.rs	saved_resolved	replace || with && in saved_resolved
+1	cli/src/adapters/nes.rs	validate_runner	replace != with == in validate_runner
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::execute	replace <impl Package for Nested>::execute -> Result<u8> with Ok(0)
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::execute	replace <impl Package for Nested>::execute -> Result<u8> with Ok(1)
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::execute	replace == with != in <impl Package for Nested>::execute
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::init	replace <impl Package for Nested>::init -> Result<()> with Ok(())
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::name	replace <impl Package for Nested>::name -> &'static str with ""
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::name	replace <impl Package for Nested>::name -> &'static str with "xyzzy"
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::normalize	delete ! in <impl Package for Nested>::normalize
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::normalize	replace <impl Package for Nested>::normalize -> Result<()> with Ok(())
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::semantic_outcome	replace <impl Package for Nested>::semantic_outcome -> Result<serde_json::Value> with Ok(Default::default())
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::supports	replace <impl Package for Nested>::supports -> bool with false
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::supports	replace <impl Package for Nested>::supports -> bool with true
+1	cli/src/adapters/nested.rs	<impl Package for Nested>::validate_runner	replace <impl Package for Nested>::validate_runner -> Result<()> with Ok(())
+2	cli/src/adapters/nested.rs	execute	replace execute -> Result<u8> with Ok(0)
+2	cli/src/adapters/nested.rs	execute	replace execute -> Result<u8> with Ok(1)
+1	cli/src/adapters/nested.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(0)
+1	cli/src/adapters/nested.rs	execute_prepared	replace execute_prepared -> Result<u8> with Ok(1)
+1	cli/src/adapters/nested.rs	execute_ready	delete ! in execute_ready
+1	cli/src/adapters/nested.rs	execute_ready	replace != with == in execute_ready
+1	cli/src/adapters/nested.rs	execute_ready	replace && with || in execute_ready
+1	cli/src/adapters/nested.rs	execute_ready	replace execute_ready -> Result<u8> with Ok(0)
+1	cli/src/adapters/nested.rs	execute_ready	replace execute_ready -> Result<u8> with Ok(1)
+1	cli/src/adapters/nested.rs	saved_replay_inputs	replace != with == in saved_replay_inputs
+3	cli/src/adapters/nested.rs	validate_runner	replace != with == in validate_runner
+1	cli/src/adapters/nested.rs	validate_runner	replace && with || in validate_runner
+1	cli/src/adapters/nested.rs	validate_runner	replace validate_runner -> Result<()> with Ok(())
+1	cli/src/adapters/nested.rs	validate_runner	replace || with && in validate_runner
+1	cli/src/config.rs	Config::validate	replace > with >= in Config::validate
+1	cli/src/config.rs	Config::validate	replace || with && in Config::validate
+1	cli/src/config.rs	Execution::specified	replace Execution::specified -> bool with false
+1	cli/src/config.rs	Execution::specified	replace Execution::specified -> bool with true
+2	cli/src/config.rs	Execution::specified	replace || with && in Execution::specified
+1	cli/src/config.rs	Source::load_with_runner	replace && with || in Source::load_with_runner
+1	cli/src/config.rs	Source::specified	replace Source::specified -> bool with false
+1	cli/src/config.rs	Source::specified	replace Source::specified -> bool with true
+3	cli/src/config.rs	Source::specified	replace || with && in Source::specified
+1	cli/src/config.rs	duration	replace > with >= in duration
+1	cli/src/config.rs	resolve_input	replace || with && in resolve_input
+1	cli/src/cpu_replay.rs	CpuIdentity::current	delete match arm "aarch64" in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	delete match arm "x86_64" in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	replace != with == in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	replace & with ^ in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	replace & with | in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	replace && with || in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	replace &= with |= in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	replace << with >> in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::current	replace >= with < in CpuIdentity::current
+1	cli/src/cpu_replay.rs	CpuIdentity::hybrid_topology	replace > with >= in CpuIdentity::hybrid_topology
+1	cli/src/cpu_replay.rs	parse_macos	replace && with || in parse_macos
+7	cli/src/cpu_replay.rs	warning	replace || with && in warning
+3	cli/src/frontend.rs	execute	delete ! in execute
+1	cli/src/frontend.rs	execute	delete field actions from struct Request expression in execute
+2	cli/src/frontend.rs	execute	delete field budget from struct Request expression in execute
+3	cli/src/frontend.rs	execute	delete field config from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field contains from struct Request expression in execute
+6	cli/src/frontend.rs	execute	delete field destination from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field exec from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field exec_file from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field explain from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field input from struct config::Workload expression in execute
+2	cli/src/frontend.rs	execute	delete field jobs from struct Request expression in execute
+2	cli/src/frontend.rs	execute	delete field json from struct Request expression in execute
+3	cli/src/frontend.rs	execute	delete field offline from struct Request expression in execute
+8	cli/src/frontend.rs	execute	delete field operation from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field package from struct config::Workload expression in execute
+2	cli/src/frontend.rs	execute	delete field point from struct Request expression in execute
+5	cli/src/frontend.rs	execute	delete field selection from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field shell from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field skip_shrink from struct Request expression in execute
+1	cli/src/frontend.rs	execute	delete field stop from struct Request expression in execute
+1	cli/src/frontend.rs	execute_debug	delete field actions from struct Request expression in execute_debug
+1	cli/src/frontend.rs	execute_debug	delete field command from struct Request expression in execute_debug
+1	cli/src/frontend.rs	execute_debug	delete field config from struct Request expression in execute_debug
+1	cli/src/frontend.rs	execute_debug	delete field console from struct Request expression in execute_debug
+2	cli/src/frontend.rs	execute_debug	delete field destination from struct Request expression in execute_debug
+1	cli/src/frontend.rs	execute_debug	delete field offline from struct Request expression in execute_debug
+2	cli/src/frontend.rs	execute_debug	delete field operation from struct Request expression in execute_debug
+2	cli/src/frontend.rs	execute_debug	delete field repeat from struct Request expression in execute_debug
+1	cli/src/frontend.rs	execute_debug	delete field selection from struct Request expression in execute_debug
+1	cli/src/frontend.rs	execute_debug	replace execute_debug -> Result<u8> with Ok(0)
+1	cli/src/frontend.rs	execute_debug	replace execute_debug -> Result<u8> with Ok(1)
+1	cli/src/frontend.rs	main	delete ! in main
+1	cli/src/guarded.rs	execute	delete match arm "faults" in execute
+1	cli/src/guarded.rs	execute	delete match arm "nes" in execute
+1	cli/src/guarded.rs	execute	delete match arm "nested" in execute
+5	cli/src/guarded.rs	execute	replace != with == in execute
+3	cli/src/guarded.rs	execute	replace && with || in execute
+7	cli/src/guarded.rs	execute	replace == with != in execute
+1	cli/src/guarded.rs	execute	replace execute -> config::Result<u8> with Ok(0)
+1	cli/src/guarded.rs	execute	replace execute -> config::Result<u8> with Ok(1)
+3	cli/src/guarded.rs	execute	replace || with && in execute
+1	cli/src/guarded.rs	main	replace main -> std::process::ExitCode with Default::default()
+1	cli/src/handoff.rs	<impl Write for RecordWriter>::flush	replace <impl Write for RecordWriter>::flush -> std::io::Result<()> with Ok(())
+1	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace += with *= in <impl Write for RecordWriter>::write
+1	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace - with + in <impl Write for RecordWriter>::write
+1	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace - with / in <impl Write for RecordWriter>::write
+1	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace > with == in <impl Write for RecordWriter>::write
+1	cli/src/handoff.rs	<impl Write for RecordWriter>::write	replace > with >= in <impl Write for RecordWriter>::write
+1	cli/src/handoff.rs	Prepared::resolve_saved	replace Prepared::resolve_saved -> Result<()> with Ok(())
+3	cli/src/handoff.rs	Record::accept	delete ! in Record::accept
+6	cli/src/handoff.rs	Record::accept	replace != with == in Record::accept
+1	cli/src/handoff.rs	Record::accept	replace & with ^ in Record::accept
+1	cli/src/handoff.rs	Record::accept	replace & with | in Record::accept
+2	cli/src/handoff.rs	Record::accept	replace == with != in Record::accept
+2	cli/src/handoff.rs	Record::accept	replace > with == in Record::accept
+2	cli/src/handoff.rs	Record::accept	replace > with >= in Record::accept
+20	cli/src/handoff.rs	Record::accept	replace || with && in Record::accept
+1	cli/src/handoff.rs	Record::read	replace + with * in Record::read
+1	cli/src/handoff.rs	Record::read	replace + with - in Record::read
+1	cli/src/handoff.rs	Record::read	replace > with == in Record::read
+2	cli/src/handoff.rs	Record::read	replace > with >= in Record::read
+3	cli/src/handoff.rs	validate_request_config	replace || with && in validate_request_config
+1	cli/src/handoff.rs	validate_request_inputs	replace && with || in validate_request_inputs
+2	cli/src/host.rs	sysctl_value	delete ! in sysctl_value
+1	cli/src/host.rs	sysctl_value	replace sysctl_value -> Option<String> with None
+1	cli/src/host.rs	sysctl_value	replace sysctl_value -> Option<String> with Some("xyzzy".into())
+1	cli/src/host.rs	sysctl_value	replace sysctl_value -> Option<String> with Some(String::new())
+1	cli/src/host_boundary.rs	call_host	replace call_host -> Result<u8> with Ok(0)
+1	cli/src/host_boundary.rs	call_host	replace call_host -> Result<u8> with Ok(1)
+1	cli/src/host_boundary.rs	enter_prepared_host	replace enter_prepared_host -> Result<u8> with Ok(0)
+1	cli/src/host_boundary.rs	enter_prepared_host	replace enter_prepared_host -> Result<u8> with Ok(1)
+1	cli/src/host_boundary.rs	enter_strict_host	replace enter_strict_host -> Result<u8> with Ok(0)
+1	cli/src/host_boundary.rs	enter_strict_host	replace enter_strict_host -> Result<u8> with Ok(1)
+1	cli/src/host_boundary.rs	packaged_host	delete ! in packaged_host
+1	cli/src/host_boundary.rs	packaged_host	replace packaged_host -> Result<PathBuf> with Ok(Default::default())
+1	cli/src/host_boundary.rs	probe_host	replace != with == in probe_host
+1	cli/src/host_boundary.rs	probe_host	replace probe_host -> Result<()> with Ok(())
+1	cli/src/host_boundary.rs	sealed_host	delete ! in sealed_host
+2	cli/src/host_boundary.rs	sealed_host	replace != with == in sealed_host
+1	cli/src/host_boundary.rs	sealed_host	replace && with || in sealed_host
+4	cli/src/host_boundary.rs	sealed_host	replace == with != in sealed_host
+6	cli/src/host_boundary.rs	sealed_host	replace | with & in sealed_host
+1	cli/src/host_boundary.rs	sealed_host	replace || with && in sealed_host
+1	cli/src/host_identity.rs	installed_binary_hint	replace installed_binary_hint -> Option<PathBuf> with None
+1	cli/src/host_identity.rs	installed_binary_hint	replace installed_binary_hint -> Option<PathBuf> with Some(Default::default())
+1	cli/src/host_identity.rs	require_strict_host	replace require_strict_host -> Result<()> with Ok(())
+1	cli/src/native.rs	<impl Runner for Guarded>::replay	replace <impl Runner for Guarded>::replay -> Result<serde_json::Value> with Ok(Default::default())
+1	cli/src/native.rs	<impl Runner for Native>::replay	replace <impl Runner for Native>::replay -> Result<serde_json::Value> with Ok(Default::default())
+1	cli/src/oci/mod.rs	application_output	replace + with * in application_output
+2	cli/src/oci/mod.rs	application_output	replace + with - in application_output
+3	cli/src/oci/mod.rs	application_output	replace == with != in application_output
+1	cli/src/oci/mod.rs	equivalent_record	replace || with && in equivalent_record
+1	cli/src/package.rs	Package::semantic_outcome	replace Package::semantic_outcome -> Result<serde_json::Value> with Ok(Default::default())
+1	cli/src/preparation.rs	collect_profile	replace & with ^ in collect_profile
+1	cli/src/preparation.rs	collect_profile	replace & with | in collect_profile
+1	cli/src/preparation.rs	collect_profile	replace > with < in collect_profile
+1	cli/src/preparation.rs	collect_profile	replace > with == in collect_profile
+1	cli/src/preparation.rs	collect_profile	replace > with >= in collect_profile
+1	cli/src/preparation.rs	collect_profile	replace collect_profile -> Result<()> with Ok(())
+5	cli/src/preparation.rs	execute	delete ! in execute
+1	cli/src/preparation.rs	execute	delete match arm "faults" in execute
+1	cli/src/preparation.rs	execute	delete match arm "nes" in execute
+1	cli/src/preparation.rs	execute	delete match arm "nested" in execute
+3	cli/src/preparation.rs	execute	replace && with || in execute
+6	cli/src/preparation.rs	execute	replace == with != in execute
+1	cli/src/preparation.rs	execute	replace execute -> Result<u8> with Ok(0)
+1	cli/src/preparation.rs	execute	replace execute -> Result<u8> with Ok(1)
+6	cli/src/preparation.rs	execute	replace || with && in execute
+1	cli/src/runners.rs	consonance	delete ! in consonance
+1	cli/src/runners.rs	resolve	delete ! in resolve
+1	cli/src/runners.rs	resolve	replace resolve -> Result<()> with Ok(())
+1	cli/src/runners.rs	store_consonance	replace store_consonance -> Result<()> with Ok(())
+1	cli/src/runs.rs	Destination::create	replace || with && in Destination::create
+1	cli/src/runs.rs	Manifest::inherit_verified	delete ! in Manifest::inherit_verified
+1	cli/src/runs.rs	checkpoint_record_unbound	replace > with >= in checkpoint_record_unbound
+1	cli/src/runtime.rs	acquire	replace acquire -> Result<PathBuf> with Ok(Default::default())
+1	cli/src/runtime.rs	acquire	replace match guard destination.join(".complete").is_file() with false in acquire
+1	cli/src/runtime.rs	acquire	replace match guard destination.join(".complete").is_file() with true in acquire
+1	cli/src/runtime.rs	build_root	replace build_root -> Result<PathBuf> with Ok(Default::default())
+1	cli/src/runtime.rs	build_runtime	delete ! in build_runtime
+1	cli/src/runtime.rs	build_runtime	replace build_runtime -> Result<()> with Ok(())
+1	cli/src/runtime.rs	cache_dir	replace cache_dir -> Option<PathBuf> with None
+1	cli/src/runtime.rs	cache_dir	replace cache_dir -> Option<PathBuf> with Some(Default::default())
+1	cli/src/runtime.rs	checkout	replace checkout -> Option<PathBuf> with None
+1	cli/src/runtime.rs	checkout	replace checkout -> Option<PathBuf> with Some(Default::default())
+1	cli/src/runtime.rs	choose	replace choose -> Result<Backend> with Ok(Default::default())
+2	cli/src/runtime.rs	choose_for	replace match guard linux with true in choose_for
+1	cli/src/runtime.rs	choose_for	replace match guard matches!(host, Hypervisor::Kvm) with true in choose_for
+1	cli/src/runtime.rs	data_dir	replace data_dir -> Result<PathBuf> with Ok(Default::default())
+1	cli/src/runtime.rs	fetch	delete ! in fetch
+1	cli/src/runtime.rs	fetch	replace fetch -> Result<()> with Ok(())
+1	cli/src/runtime.rs	paired_files	replace paired_files -> bool with true
+1	cli/src/runtime.rs	paired_files	replace || with && in paired_files
+1	cli/src/runtime.rs	resolve	replace != with == in resolve
+1	cli/src/runtime.rs	resolve	replace && with || in resolve
+2	cli/src/runtime.rs	resolve	replace == with != in resolve
+1	cli/src/runtime.rs	resolve	replace match guard cfg!(target_os = "linux") with false in resolve
+1	cli/src/runtime.rs	resolve	replace match guard cfg!(target_os = "linux") with true in resolve
+1	cli/src/runtime.rs	resolve	replace resolve -> Result<()> with Ok(())
+1	cli/src/runtime.rs	resolve	replace || with && in resolve
+1	cli/src/runtime.rs	unpack_verified	delete ! in unpack_verified
+5	cli/src/runtime.rs	validate_captured_runtime	replace != with == in validate_captured_runtime
+1	cli/src/runtime.rs	validate_captured_runtime	replace == with != in validate_captured_runtime
+1	cli/src/runtime.rs	validate_captured_runtime	replace validate_captured_runtime -> Result<()> with Ok(())
+4	cli/src/runtime.rs	validate_captured_runtime	replace || with && in validate_captured_runtime
+1	cli/src/runtime.rs	verify_runtime_pair	replace * with + in verify_runtime_pair
+1	cli/src/runtime.rs	verify_runtime_pair	replace * with / in verify_runtime_pair
+1	cli/src/selection.rs	Point::resolve	replace == with != in Point::resolve
+1	cli/src/selection.rs	Point::specified	replace Point::specified -> bool with false
+2	cli/src/selection.rs	Point::specified	replace || with && in Point::specified
+1	cli/src/workflow.rs	archive_entries	replace archive_entries -> Result<u8> with Ok(0)
+1	cli/src/workflow.rs	archive_entries	replace archive_entries -> Result<u8> with Ok(1)
+1	cli/src/workflow.rs	diff	replace != with == in diff
+1	cli/src/workflow.rs	diff	replace diff -> Result<u8> with Ok(0)
+1	cli/src/workflow.rs	diff	replace diff -> Result<u8> with Ok(1)
+1	cli/src/workflow.rs	list	delete ! in list
+1	cli/src/workflow.rs	list	replace list -> Result<u8> with Ok(0)
+1	cli/src/workflow.rs	list	replace list -> Result<u8> with Ok(1)
+1	cli/src/workflow.rs	list	replace match guard matches!(m.mode.as_str(), "search" | "branch") with false in list
+1	cli/src/workflow.rs	list	replace match guard matches!(m.mode.as_str(), "search" | "branch") with true in list
+1	cli/src/workflow.rs	saved	delete ! in saved
+2	cli/src/workflow.rs	saved	replace != with == in saved
+1	cli/src/workflow.rs	saved	replace && with || in saved

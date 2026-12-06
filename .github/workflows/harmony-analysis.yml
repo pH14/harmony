@@ -237,7 +237,6 @@ jobs:
             --shard-glob "mutants/harmony-mutants-*/cli/shard.json" \
             --write recorded/harmony.tsv ${record[@]+"${record[@]}"}
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: harmony-mutants-baseline
           path: recorded

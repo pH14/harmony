@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -43,6 +44,7 @@ TIMEOUT = mutant("Timeout", "a/src/lib.rs", 10, "replace == with != in Thing::ru
 CAUGHT = mutant("CaughtMutant", "a/src/lib.rs", 11, "replace < with <= in Thing::run")
 CONST = mutant("MissedMutant", "a/src/lib.rs", 3, "replace | with &", function=None)
 OTHER = mutant("MissedMutant", "b/src/lib.rs", 7, "replace f -> bool with true", function="f")
+OTHER_TIMEOUT = mutant("Timeout", "b/src/lib.rs", 9, "replace f -> bool with false", function="f")
 
 
 class Workspace:
@@ -86,15 +88,13 @@ def check_shard(out, baseline, shard="0/2", family="harmony", record=False):
 class KeyTests(unittest.TestCase):
     def test_a_moved_mutant_keeps_its_key_and_repeats_count(self):
         survivors = read_outcomes_from(outcomes(MISSED, MISSED_MOVED, CAUGHT))
-        self.assertEqual(survivors, {("missed", "a/src/lib.rs", "Thing::run",
-                                      "replace == with != in Thing::run"): 2})
+        self.assertEqual(survivors, {("a/src/lib.rs", "Thing::run", "replace == with != in Thing::run"): 2})
 
-    def test_timeout_is_its_own_kind_and_module_level_mutants_have_no_function(self):
-        survivors = read_outcomes_from(outcomes(TIMEOUT, CONST))
-        self.assertEqual(set(survivors), {
-            ("timeout", "a/src/lib.rs", "Thing::run", "replace == with != in Thing::run"),
-            ("missed", "a/src/lib.rs", "-", "replace | with &"),
-        })
+    def test_a_timeout_shares_the_key_of_the_same_missed_mutant(self):
+        self.assertEqual(read_outcomes_from(outcomes(TIMEOUT)), read_outcomes_from(outcomes(MISSED)))
+
+    def test_module_level_mutants_have_no_function(self):
+        self.assertEqual(set(read_outcomes_from(outcomes(CONST))), {("a/src/lib.rs", "-", "replace | with &")})
 
     def test_a_killed_test_run_is_not_a_survivor(self):
         killed = mutant("Failure", "a/src/lib.rs", 20, "replace && with || in Thing::run")
@@ -103,13 +103,13 @@ class KeyTests(unittest.TestCase):
     def test_baseline_text_round_trips_sorted(self):
         survivors = read_outcomes_from(outcomes(OTHER, MISSED, MISSED_MOVED, TIMEOUT))
         text = mb.format_entries(survivors)
-        self.assertEqual(text.splitlines()[0].split("\t")[:3], ["2", "missed", "a/src/lib.rs"])
+        self.assertEqual(text.splitlines()[0].split("\t")[:2], ["3", "a/src/lib.rs"])
         self.assertEqual(mb.parse_baseline(text), survivors)
         self.assertEqual(mb.format_entries(mb.parse_baseline(text)), text)
 
     def test_malformed_or_duplicate_baseline_lines_are_rejected(self):
-        line = "1\tmissed\ta.rs\tf\treplace f -> bool with true\n"
-        for text in ("missed\ta.rs\tf\tx\n", "0" + line[1:], "1\tcaught\ta.rs\tf\tx\n", line + line):
+        line = "1\ta.rs\tf\treplace f -> bool with true\n"
+        for text in ("a.rs\tf\tx\n", "0" + line[1:], "1\tmissed\ta.rs\tf\tx\n", "1\ta.rs\t\tx\n", line + line):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 mb.parse_baseline(text)
 
@@ -131,10 +131,14 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(mb.parse_baseline((out / mb.SURVIVOR_FILE).read_text()),
                          read_outcomes_from(outcomes(MISSED)))
 
+    def test_a_listed_mutant_that_times_out_instead_passes(self):
+        baseline = self.space.baseline(outcomes(MISSED))
+        self.assertEqual(check_shard(self.space.shard("s0", outcomes(TIMEOUT)), baseline)[0], 0)
+
     def test_a_new_survivor_a_higher_count_or_a_new_timeout_fails(self):
         baseline = self.space.baseline(outcomes(MISSED))
         for name, data in (("new", outcomes(MISSED, OTHER)), ("count", outcomes(MISSED, MISSED_MOVED)),
-                           ("timeout", outcomes(TIMEOUT))):
+                           ("timeout", outcomes(OTHER_TIMEOUT))):
             with self.subTest(name=name):
                 code, output = check_shard(self.space.shard(name, data), baseline)
                 self.assertEqual(code, 1)
@@ -154,7 +158,8 @@ class ShardTests(unittest.TestCase):
     def test_an_incomplete_shard_fails_and_leaves_no_result(self):
         baseline = self.space.baseline(outcomes(MISSED))
         for name, data in (("short", outcomes(MISSED, total=5)),
-                           ("baseline", outcomes(baseline="Failure"))):
+                           ("baseline", outcomes(baseline="Failure")),
+                           ("empty", outcomes())):
             with self.subTest(name=name):
                 out = self.space.shard(name, data)
                 code, output = check_shard(out, baseline, record=True)
@@ -192,7 +197,7 @@ class AggregateTests(unittest.TestCase):
         code, output, written = self.aggregate(baseline, 2)
         self.assertEqual(code, 0)
         self.assertIn("can be removed", output)
-        self.assertIn("timeout a/src/lib.rs", output)
+        self.assertIn("1 a/src/lib.rs Thing::run: replace == with != in Thing::run", output)
         self.assertEqual(mb.parse_baseline(written.read_text()), read_outcomes_from(outcomes(MISSED, OTHER)))
 
     def test_a_key_split_across_shards_is_compared_by_total_count(self):
@@ -211,6 +216,19 @@ class AggregateTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("no complete result from shard 1", output)
                 self.assertNotIn("can be removed", output)
+
+    def test_shards_that_are_not_a_round_robin_split_fail_and_record_nothing(self):
+        self.shards(outcomes(MISSED), outcomes(OTHER, CAUGHT))
+        code, output, written = self.aggregate(self.space.root / "absent.tsv", 2, record=True)
+        self.assertEqual(code, 1)
+        self.assertIn("not a round-robin split of 3 mutants", output)
+        self.assertFalse(written.exists())
+
+    def test_an_incomplete_record_run_writes_no_baseline(self):
+        self.shards(outcomes(MISSED))
+        code, _, written = self.aggregate(self.space.root / "absent.tsv", 2, record=True)
+        self.assertEqual(code, 1)
+        self.assertFalse(written.exists())
 
     def test_record_mode_writes_the_merged_baseline_without_failing(self):
         self.shards(outcomes(MISSED, TIMEOUT), outcomes(OTHER, MISSED_MOVED))
@@ -236,7 +254,9 @@ class RunnerTests(unittest.TestCase):
                 f"open(out + '/mutants.out/outcomes.json', 'w').write({json.dumps(json.dumps(outcomes(OTHER)))})\n"
                 "sys.exit(2)\n")
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_STEP_SUMMARY="")
+            env = {name: value for name, value in os.environ.items()
+                   if name not in ("MUTANTS_CONTAIN_MEMORY", "MUTANTS_RECORD")}
+            env.update(PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_STEP_SUMMARY="")
             output = root / "out"
             command = [str(SCRIPTS / "run-mutants.sh"), "harmony", str(output), "--shard", "1/4"]
             failed = subprocess.run(command, env=env, capture_output=True, text=True)
@@ -246,6 +266,120 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(recorded.returncode, 0, recorded.stdout + recorded.stderr)
             meta = json.loads((output / mb.SHARD_FILE).read_text())
             self.assertEqual((meta["shard"], meta["shards"]), (1, 4))
+
+
+def executable(path, text):
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+SKIP_OPTIONS = """#!/usr/bin/env bash
+while [[ $1 == -* ]]; do
+    case $1 in -p) shift 2 ;; --) shift; break ;; *) shift ;; esac
+done
+exec "$@"
+"""
+
+ORPHAN = """
+import os, sys, time
+orphan_path = sys.argv[1]
+if os.fork() == 0:
+    grandchild = os.fork()
+    if grandchild == 0:
+        time.sleep(0.2)
+        os._exit(0)
+    open(orphan_path, "w").write(str(grandchild))
+    os._exit(0)
+os.wait()
+time.sleep(0.8)
+pid = open(orphan_path).read()
+try:
+    state = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0]
+except FileNotFoundError:
+    state = "reaped"
+open(orphan_path, "w").write(state)
+"""
+
+INNER = ("TMPDIR", "HOME", "USER", "LOGNAME", "PATH", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN",
+         "CARGO_INCREMENTAL", "CARGO_TERM_COLOR", "HARMONY_RUST_TOOLCHAIN")
+
+
+class ContainedRunTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def fakes(self):
+        executable(self.bin / "sudo", f"""#!/usr/bin/env bash
+while [[ $1 == -* ]]; do shift; done
+exec env -i PATH={self.bin}:/usr/bin:/bin HOME=/root USER=root LOGNAME=root "$@"
+""")
+        for name in ("systemd-run", "unshare", "setpriv"):
+            executable(self.bin / name, SKIP_OPTIONS)
+        executable(self.bin / "cargo-mutants", f"""#!/usr/bin/env python3
+import json, os, subprocess, sys
+json.dump(dict(os.environ), open({str(self.root / "outer.json")!r}, "w"))
+status = subprocess.call([os.environ["CARGO"], "nextest", "run"])
+args = sys.argv[1:]
+out = args[args.index("--output") + 1]
+os.makedirs(out + "/mutants.out", exist_ok=True)
+open(out + "/mutants.out/outcomes.json", "w").write({json.dumps(json.dumps(outcomes(OTHER)))})
+sys.exit(2 if status == 7 else 1)
+""")
+        executable(self.bin / "cargo", f"""#!/usr/bin/env python3
+import json, os, sys
+json.dump({{"argv": sys.argv[1:], "environment": dict(os.environ)}}, open({str(self.root / "inner.json")!r}, "w"))
+sys.argv = ["orphan", {str(self.root / "orphan")!r}]
+exec({ORPHAN!r})
+sys.exit(7)
+""")
+
+    def test_the_contained_run_keeps_the_environment_and_reaps_orphans(self):
+        self.fakes()
+        expected = {name: f"/{name.lower()}-value" for name in INNER}
+        expected["PATH"] = f"{self.bin}:{os.environ['PATH']}"
+        expected["USER"] = expected["LOGNAME"] = subprocess.check_output(["id", "-un"], text=True).strip()
+        env = dict(os.environ, **expected, MUTANTS_CONTAIN_MEMORY="13G", GITHUB_STEP_SUMMARY="")
+        env.pop("MUTANTS_RECORD", None)
+        output = self.root / "out"
+        result = subprocess.run([str(SCRIPTS / "run-mutants.sh"), "harmony", str(output), "--shard", "0/4"],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("not in the baseline", result.stdout)
+        self.assertIn("builds under /tmpdir-value", result.stdout)
+        inner = json.loads((self.root / "inner.json").read_text())
+        self.assertEqual(inner["argv"], ["nextest", "run"])
+        for name, value in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(inner["environment"].get(name), value)
+        outer = json.loads((self.root / "outer.json").read_text())
+        self.assertEqual(outer["CARGO"], str(SCRIPTS / "mutants-contain.sh"))
+        self.assertEqual(outer["TMPDIR"], "/tmpdir-value")
+        if sys.platform == "linux":
+            self.assertEqual((self.root / "orphan").read_text(), "reaped")
+
+
+class InitTests(unittest.TestCase):
+    def init(self, *command):
+        return subprocess.run([sys.executable, str(SCRIPTS / "mutants_init.py"), *command],
+                              capture_output=True, text=True)
+
+    def test_the_command_status_passes_through(self):
+        self.assertEqual(self.init("sh", "-c", "exit 7").returncode, 7)
+        self.assertEqual(self.init("sh", "-c", "kill -9 $$").returncode, 128 + 9)
+
+    @unittest.skipUnless(sys.platform == "linux", "child subreapers are a Linux feature")
+    def test_an_orphaned_child_is_reaped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "orphan"
+            result = self.init(sys.executable, "-c", ORPHAN, str(path))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(path.read_text(), "reaped")
 
 
 class CommittedBaselineTests(unittest.TestCase):
