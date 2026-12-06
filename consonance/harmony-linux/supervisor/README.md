@@ -638,7 +638,7 @@ window closes, then restarts after a fault. For a node without a disk, error,
 stall and fail-once windows do nothing and a corruption window only restarts
 the node.
 
-Six Sometimes assertions tell a search that a fail-once window had an effect.
+Four Sometimes assertions tell a search that a fail-once window had an effect.
 When a fail-once report names a failed request, the supervisor writes
 `disk: a fail-once window failed a plain write` or
 `disk: a fail-once window failed a flush`, by the window's class, in the step
@@ -659,7 +659,7 @@ writes at most one record. The supervisor writes these records only when they
 pass and declares none at startup, so a run without a failed request carries
 none of them.
 
-Three more come from the guest kernel's log, because whether a failed write
+The fourth comes from the guest kernel's log, because whether a failed write
 loses data depends on filesystem state that neither the report nor the search
 sees, and ext4 says so in its log when it does. When the supervisor builds the
 disks it opens `/dev/kmsg` without blocking and starts at the log's end, so
@@ -676,37 +676,30 @@ disk, so the errors from the cut itself never count. Each read takes at most
 4096 records and then skips to the end of the log, and a read that finds older
 records overwritten continues at the oldest record the kernel still holds. A
 record counts only when its header carries the kernel facility, a prefix value
-below 8, so a line a guest process writes to `/dev/kmsg` never counts. A
-message counts by its fixed text and its device name alone:
+below 8, so a line a guest process writes to `/dev/kmsg` never counts. One
+message counts, by its fixed text and its device name alone:
+`EXT4-fs (dm-N): failed to convert unwritten extents to written extents`,
+which ext4 logs when a write into an unwritten extent fails. The extent stays
+unwritten, so once the page cache drops the page, as a power loss does, the
+block reads back as zeros although the node may have synced later data in the
+same file. The other kernel I/O messages are left out because the kernel logs
+them for failures that the node is told about or that lose nothing.
 
-- `EXT4-fs (dm-N): failed to convert unwritten extents to written extents`,
-  which ext4 logs when a write into an unwritten extent fails. The extent stays
-  unwritten, so once the page cache drops the page, as a power loss does, the
-  block reads back as zeros although the node may have synced later data in
-  the same file. It writes
-  `disk: a fail-once window left an unwritten extent the filesystem could not convert`.
-- `Buffer I/O error on dev dm-N, logical block B, lost async page write` or
-  `lost sync page write`, which the kernel logs when a buffered write of a
-  block device page, usually filesystem metadata, fails and is dropped. It
-  writes `disk: a fail-once window lost a buffered page write`.
-- `Aborting journal on device dm-N-I.`, where I is the journal's inode, which
-  jbd2 logs when a journal write fails. It writes
-  `disk: a fail-once window aborted the filesystem journal`.
-
-The supervisor writes each class at most once per report, in the step where it
-logs the report, and only when the report names a failed request; the logged
-report names the classes it saw. The details give only the node, so per-run
-values such as inode and block numbers never reach the record. ext4 lets
-through ten messages per filesystem in five seconds, and the buffer cache ten
-buffer error messages of any kind in five seconds, read errors included, and a
-message they suppress does not count. ext4 converts unwritten extents on a
+The supervisor writes
+`disk: a fail-once window left an unwritten extent the filesystem could not convert`
+at most once per report, in the step where it logs the report, and only when
+the report names a failed request; the logged report says the guest kernel
+could not convert an unwritten extent. The details give only the node, so
+per-run values such as inode and block numbers never reach the record. ext4
+lets through ten messages per filesystem in five seconds, and a message it
+suppresses does not count. ext4 converts unwritten extents on a
 kernel work queue after the write completes, so a failure just before a table
 leaves can log its message after that table's last read. That message does not
 count for its own window, and when the node's next fail-once window is open by
-then, it counts for that window. The messages are specific to the
-filesystem: the first needs ext4 with delayed allocation or preallocated
-extents, and a filesystem that loses such a write without saying so leaves
-these assertions silent.
+then, it counts for that window. The message is specific to the filesystem:
+it needs ext4 with delayed allocation or preallocated extents, and a
+filesystem that loses such a write without saying so leaves this assertion
+silent.
 
 A power loss, corruption or read-only remount runs inside the supervisor's
 poll loop and takes from about 200 ms to a few seconds of guest time, growing

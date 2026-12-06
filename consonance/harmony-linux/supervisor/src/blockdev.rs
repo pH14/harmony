@@ -448,13 +448,13 @@ impl Disk {
         let line = mapper.status(name)?;
         let status = FailOnceStatus::parse(&line)
             .ok_or_else(|| format!("{name}: harmony-once status {line:?}"))?;
-        let losses = kernel.take(self.spec.node)?;
+        let unwritten_extent = kernel.take(self.spec.node)?;
         self.reports.push(FailOnceReport {
             node: self.spec.node,
             failure,
             status,
             unmounted: unmounting,
-            losses,
+            unwritten_extent,
         });
         Ok(())
     }

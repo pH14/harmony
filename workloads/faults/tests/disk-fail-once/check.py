@@ -13,7 +13,6 @@ STEPS = [
 FAILED_WRITE = "disk: a fail-once window failed a plain write"
 FAILED_FLUSH = "disk: a fail-once window failed a flush"
 UNWRITTEN = "disk: a fail-once window left an unwritten extent the filesystem could not convert"
-JOURNAL_ABORT = "disk: a fail-once window aborted the filesystem journal"
 EXPECTED = {
     "write": {
         "failed": "the 1st plain write: WRITE ",
@@ -37,7 +36,7 @@ EXPECTED = {
             "step 5: fdatasync: ok",
             "after the restart the read finds pattern B",
         ],
-        "disk": {FAILED_FLUSH, JOURNAL_ABORT},
+        "disk": {FAILED_FLUSH},
     },
     "unwritten": {
         "failed": "the 1st plain write: WRITE ",

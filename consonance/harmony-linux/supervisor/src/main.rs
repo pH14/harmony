@@ -1697,9 +1697,9 @@ mod runtime {
                     &process::fail_once_record(report.node, report.failure.class, request),
                 )
                 .map_err(|error| format!("fail-once record: {error}"))?;
-                for loss in report.losses.iter() {
-                    process::write_record(output, &process::data_loss_record(report.node, loss))
-                        .map_err(|error| format!("fail-once data loss record: {error}"))?;
+                if report.unwritten_extent {
+                    process::write_record(output, &process::unwritten_extent_record(report.node))
+                        .map_err(|error| format!("fail-once unwritten extent record: {error}"))?;
                 }
             }
             if exited {
@@ -2337,10 +2337,9 @@ mod runtime {
             report_failed_request_exits, retire_node_child,
         };
         use harmony_supervisor::disk::FailOnceStatus;
-        use harmony_supervisor::kernel_log::{DataLoss, Losses};
         use harmony_supervisor::process::{
             FAIL_ONCE_EXIT_ASSERTION, FAIL_ONCE_FLUSH_ASSERTION, FAIL_ONCE_WRITE_ASSERTION,
-            JOURNAL_ABORT_ASSERTION, LOST_PAGE_WRITE_ASSERTION, UNWRITTEN_EXTENT_ASSERTION,
+            UNWRITTEN_EXTENT_ASSERTION,
         };
         use harmony_supervisor::reconcile::ActiveWindows;
         use harmony_supervisor::recovery::RecoveryReadiness;
@@ -2448,25 +2447,19 @@ mod runtime {
                 failure: process_proto::DiskFailure::from_choice(choice),
                 status: FailOnceStatus::parse(line).unwrap(),
                 unmounted,
-                losses: Losses::default(),
+                unwritten_extent: false,
             }
         }
 
-        const DATA_LOSS_IDS: [&str; 3] = [
-            UNWRITTEN_EXTENT_ASSERTION,
-            LOST_PAGE_WRITE_ASSERTION,
-            JOURNAL_ABORT_ASSERTION,
-        ];
-
-        fn data_loss_records(output: &[u8]) -> Vec<&str> {
+        fn unwritten_extent_records(output: &[u8]) -> Vec<&str> {
             records(output)
                 .into_iter()
-                .filter(|record| DATA_LOSS_IDS.iter().any(|id| record.contains(id)))
+                .filter(|record| record.contains(UNWRITTEN_EXTENT_ASSERTION))
                 .collect()
         }
 
         #[test]
-        fn a_kernel_data_loss_in_a_window_that_failed_a_request_writes_one_record_for_its_node() {
+        fn an_unwritten_extent_in_a_window_that_failed_a_request_writes_one_record_for_its_node() {
             let mut supervisor = Supervisor::new(2);
             let mut window = ActiveWindows::new();
             window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
@@ -2475,7 +2468,7 @@ mod runtime {
             supervisor.tick(&ActiveWindows::new(), &[]);
             let mut lossy = fail_once_report(0, "12 3 3 WRITE 2048 8", false);
             lossy.node = 1;
-            lossy.losses = Losses::of(&[DataLoss::UnwrittenExtent]);
+            lossy.unwritten_extent = true;
             let mut output = Vec::new();
             note_fail_once_reports(
                 &mut supervisor,
@@ -2484,7 +2477,7 @@ mod runtime {
                 &mut output,
             )
             .unwrap();
-            let losses = data_loss_records(&output);
+            let losses = unwritten_extent_records(&output);
             assert_eq!(losses.len(), 1);
             assert!(losses[0].contains(&format!(r#""id":"{UNWRITTEN_EXTENT_ASSERTION}""#)));
             assert!(losses[0].contains(r#""details":{"node":1}"#));
@@ -2492,7 +2485,7 @@ mod runtime {
         }
 
         #[test]
-        fn a_kernel_data_loss_in_a_window_that_failed_no_request_writes_nothing() {
+        fn an_unwritten_extent_in_a_window_that_failed_no_request_writes_nothing() {
             for unmounted in [false, true] {
                 let mut supervisor = Supervisor::new(1);
                 let mut window = ActiveWindows::new();
@@ -2500,7 +2493,7 @@ mod runtime {
                 supervisor.tick(&window, &[]);
                 supervisor.tick(&ActiveWindows::new(), &[]);
                 let mut report = fail_once_report(0, "4 1 0", unmounted);
-                report.losses = Losses::of(&DataLoss::ALL);
+                report.unwritten_extent = true;
                 let mut output = Vec::new();
                 note_fail_once_reports(&mut supervisor, vec![report], 2, &mut output).unwrap();
                 assert!(output.is_empty());
@@ -2508,20 +2501,18 @@ mod runtime {
         }
 
         #[test]
-        fn each_kernel_data_loss_class_writes_its_own_record_even_from_a_cut() {
+        fn an_unwritten_extent_writes_its_record_even_from_a_cut() {
             let mut supervisor = Supervisor::new(1);
             let mut window = ActiveWindows::new();
             window.insert(0, &ProcessAction::DiskFailOnce { choice: 0 }, 0);
             supervisor.tick(&window, &[]);
             let mut report = fail_once_report(0, "12 3 5 WRITE 2048 8", true);
-            report.losses = Losses::of(&DataLoss::ALL);
+            report.unwritten_extent = true;
             let mut output = Vec::new();
             note_fail_once_reports(&mut supervisor, vec![report], 1, &mut output).unwrap();
-            let losses = data_loss_records(&output);
-            assert_eq!(losses.len(), 3);
-            for (record, id) in losses.iter().zip(DATA_LOSS_IDS) {
-                assert!(record.contains(&format!(r#""id":"{id}""#)));
-            }
+            let losses = unwritten_extent_records(&output);
+            assert_eq!(losses.len(), 1);
+            assert!(losses[0].contains(r#""details":{"node":0}"#));
         }
 
         fn records(output: &[u8]) -> Vec<&str> {

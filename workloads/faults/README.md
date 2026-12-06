@@ -682,20 +682,18 @@ only when they pass, so a run without them reports nothing under
 Whether a failed write loses data depends on the state of the filesystem,
 which the search does not see, so the supervisor also reads the guest kernel's
 log while a fail-once table is in place. If the table failed a request and the
-kernel reported data loss on that node's disk in the meantime, it writes one
-record per kind of report:
-`disk: a fail-once window left an unwritten extent the filesystem could not convert`,
-`disk: a fail-once window lost a buffered page write` or
-`disk: a fail-once window aborted the filesystem journal`. The first marks a
-failed write into a preallocated or newly allocated block that ext4 had not yet
-marked written. The block stays unwritten, so a later power loss turns it into
-zeros even when the node synced data after it, while most failed writes land on
-blocks already written and leave no such state. Each kind has its own id, so
-such states get their own place in `sometimes.set` and one more step in
-`sometimes.count`. The records name only the node. They depend on the
-filesystem reporting the loss: ext4 with delayed allocation or preallocated
-extents logs the first, and a filesystem that loses a write without saying so
-leaves them silent
+kernel reported in the meantime that it could not convert an unwritten extent
+on that node's disk, it writes
+`disk: a fail-once window left an unwritten extent the filesystem could not convert`.
+This marks a failed write into a preallocated or newly allocated block that
+ext4 had not yet marked written. The block stays unwritten, so a later power
+loss turns it into zeros even when the node synced data after it, while most
+failed writes land on blocks already written and leave no such state. The
+record has its own id, so such states get their own place in `sometimes.set`
+and one more step in `sometimes.count`. It names only the node. It depends on
+the filesystem reporting the loss: ext4 with delayed allocation or
+preallocated extents logs it, and a filesystem that loses a write without
+saying so leaves it silent
 ([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults)).
 
 [`tests/disk-fail-once`](tests/disk-fail-once) runs the fault with one node, a
@@ -728,10 +726,9 @@ the remounted disk. With the preallocated page, the failed write leaves its
 extent unwritten and ext4 logs that it could not convert it, so the sync fails
 with `EIO`, the read returns pattern B from the page cache, `fdatasync`
 succeeds, and after the power loss the read finds zeros. Each input also
-expects the supervisor's Sometimes record for the class it failed, and the
-records for the kernel's reports of data loss: the journal abort for
-`commit.json`, the unwritten extent for `unwritten.json`, and none for the
-other two.
+expects the supervisor's Sometimes record for the class it failed, and
+`unwritten.json` also expects the unwritten extent record, which the other
+three must not write.
 
 `run.sh HARMONY KERNEL INITRAMFS OUT` builds the image with podman from local
 base images for the host's architecture. On arm64 it first builds the shared

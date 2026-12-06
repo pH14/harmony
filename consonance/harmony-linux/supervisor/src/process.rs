@@ -497,8 +497,6 @@ pub const FAIL_ONCE_FLUSH_ASSERTION: &str = "disk: a fail-once window failed a f
 pub const FAIL_ONCE_EXIT_ASSERTION: &str = "disk: a node exited after a fail-once request failed";
 pub const UNWRITTEN_EXTENT_ASSERTION: &str =
     "disk: a fail-once window left an unwritten extent the filesystem could not convert";
-pub const LOST_PAGE_WRITE_ASSERTION: &str = "disk: a fail-once window lost a buffered page write";
-pub const JOURNAL_ABORT_ASSERTION: &str = "disk: a fail-once window aborted the filesystem journal";
 
 #[must_use]
 pub fn fail_once_record(
@@ -533,13 +531,12 @@ pub fn fail_once_exit_record(node: u16, inside_window: bool) -> String {
 }
 
 #[must_use]
-pub fn data_loss_record(node: u16, loss: crate::kernel_log::DataLoss) -> String {
-    let id = match loss {
-        crate::kernel_log::DataLoss::UnwrittenExtent => UNWRITTEN_EXTENT_ASSERTION,
-        crate::kernel_log::DataLoss::LostPageWrite => LOST_PAGE_WRITE_ASSERTION,
-        crate::kernel_log::DataLoss::JournalAbort => JOURNAL_ABORT_ASSERTION,
-    };
-    sometimes_record(id, "fail-once kernel log", &format!(r#"{{"node":{node}}}"#))
+pub fn unwritten_extent_record(node: u16) -> String {
+    sometimes_record(
+        UNWRITTEN_EXTENT_ASSERTION,
+        "fail-once kernel log",
+        &format!(r#"{{"node":{node}}}"#),
+    )
 }
 
 fn sometimes_record(id: &str, function: &str, details: &str) -> String {
@@ -790,38 +787,22 @@ mod tests {
     }
 
     #[test]
-    fn a_data_loss_record_is_a_passed_sometimes_per_class_naming_only_the_node() {
-        use crate::kernel_log::DataLoss;
-        let ids: Vec<&str> = DataLoss::ALL
-            .into_iter()
-            .map(|loss| {
-                let record = data_loss_record(3, loss);
-                assert_eq!(record.matches('\n').count(), 1);
-                assert!(record.contains(r#""assert_type":"sometimes""#));
-                assert!(record.contains(r#""hit":true"#));
-                assert!(record.contains(r#""condition":true"#));
-                assert!(record.contains(r#""details":{"node":3}}}"#));
-                match loss {
-                    DataLoss::UnwrittenExtent => UNWRITTEN_EXTENT_ASSERTION,
-                    DataLoss::LostPageWrite => LOST_PAGE_WRITE_ASSERTION,
-                    DataLoss::JournalAbort => JOURNAL_ABORT_ASSERTION,
-                }
-            })
-            .collect();
-        for (loss, id) in DataLoss::ALL.into_iter().zip(&ids) {
-            assert!(
-                data_loss_record(0, loss).contains(&format!(r#""id":"{id}","message":"{id}""#))
-            );
-        }
-        let mut distinct = ids.clone();
-        distinct.extend([
+    fn an_unwritten_extent_record_is_a_passed_sometimes_naming_only_the_node() {
+        let record = unwritten_extent_record(3);
+        assert_eq!(record.matches('\n').count(), 1);
+        assert!(record.contains(r#""assert_type":"sometimes""#));
+        assert!(record.contains(r#""hit":true"#));
+        assert!(record.contains(r#""condition":true"#));
+        assert!(record.contains(r#""details":{"node":3}}}"#));
+        let id = UNWRITTEN_EXTENT_ASSERTION;
+        assert!(record.contains(&format!(r#""id":"{id}","message":"{id}""#)));
+        for other in [
             FAIL_ONCE_WRITE_ASSERTION,
             FAIL_ONCE_FLUSH_ASSERTION,
             FAIL_ONCE_EXIT_ASSERTION,
-        ]);
-        distinct.sort_unstable();
-        distinct.dedup();
-        assert_eq!(distinct.len(), 6);
+        ] {
+            assert_ne!(id, other);
+        }
     }
 
     #[test]
