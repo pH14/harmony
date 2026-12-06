@@ -205,5 +205,5 @@ and how many one- and two-frame shifts of a press boundary in the input keep
 it alive. `HARMONY_QUICKNES_CORE` names the core.
 
 The browser demo in
-`demos/twin-dragons` runs the same workload and starts later levels by writing
+`demos/arcade` runs the same workload and starts later levels by writing
 the level number at level select.
