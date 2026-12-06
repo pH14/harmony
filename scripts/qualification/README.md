@@ -57,7 +57,9 @@ verdict rather than a passing cell.
 The X1 fixture explicitly initializes its code, stack and task-register segment
 types before guest entry. KVM reset defaults differ between AMD and Intel;
 retaining those defaults would compare different initial states. Checkpoint
-hashes retain the segment fields without masking them.
+hashes retain the segment fields without masking them. They omit the saved
+host CPU vendor and core class, so an AMD host and an Intel host running the
+same guest produce the same digest.
 
 Each oracle receives its own `X1_DIAGNOSTICS_DIR` below the report's
 `diagnostics` directory. Numbered run directories retain the initial and setup
@@ -130,12 +132,17 @@ oracles rather than copying an expected history into the raw VMM fixture.
 
 The exporter retains RAM, encoded raw VM state, raw checkpoint oracles, the
 composed portable snapshot and its oracles, the expected guest record and
-source backend core class. Importers validate every file hash before running
-both raw and composed portable restoration. A raw core-class mismatch must
-produce the public `HostCoreClassMismatch` admission error naming both classes,
-leave CPU, RAM, virtual time and serial state unchanged, then successfully
-restore and continue an admitted local snapshot in that same target. Arbitrary
-errors never count as unsupported combinations. Accepted imports reproduce
+source backend core class; the encoded VM state records the exporting host's
+CPU vendor. Importers validate every file hash and print the snapshot's and
+their own CPU vendor and core class before running both raw and composed
+portable restoration. An import on a host of the other CPU vendor must produce
+the public `HostCpuVendorMismatch` admission error naming both vendors, from
+raw restore and from portable import, with no snapshot minted. A same-vendor
+core-class mismatch must produce the public `HostCoreClassMismatch` error
+naming both classes. Either refusal must leave CPU, RAM, virtual time and
+serial state unchanged, then successfully restore and continue an admitted
+local snapshot in that same target. Arbitrary errors never count as
+unsupported combinations. Accepted imports reproduce
 READY/DONE/terminal whole state hashes, exact guest observations and
 continuation work, and the composed portable path's cumulative event history.
 The aggregate rejects a changed hash or history even if every guest-emitted
@@ -146,12 +153,11 @@ modeled POST-port write after DONE and restores the instruction before shutdown:
 terminal state and output reconverge with equal count/time, while the terminal
 history digest and composed oracle must distinguish the executions.
 
-X3 registry, artifact identities, receipts and aggregate verdicts use schema 3.
+X3 registry, artifact identities, receipts and aggregate verdicts use schema 4.
 The raw and composed oracle exports contain all three checkpoints plus both
-work intervals; schema-2 exports/receipts cannot satisfy this extended scope.
-This fixture schema is independent of the production EventHistory and portable
-snapshot versions. Retained older hardware evidence keeps its original scope;
-this extension does not resolve the cross-vendor state counterexample below.
+work intervals, and import evidence records source and target CPU vendors;
+receipts of other schemas cannot satisfy this cell. This fixture schema is
+independent of the production EventHistory and portable snapshot versions.
 
 Build and run on Linux x86-64 with Rust's musl target and `musl-gcc`:
 
@@ -177,46 +183,49 @@ python3 scripts/qualify-linux-continuation.py compare x3-bundle \
   x3-export/receipt.json x3-qualification.json x3-imports/*/receipt.json
 ```
 
-The hardware workflow runs six import replicas to sample both x86 vendors.
-The aggregate requires at least two distinct import hosts and a successful
-opposite-vendor import. An unlucky single-vendor allocation is inconclusive
-and fails the aggregate; explicit refusals are retained but cannot satisfy
-the supported cross-vendor requirement. Missing jobs, malformed receipts,
-changed artifacts, substituted cuts and contradictory observations also
-fail. Bounds that expire mean incomplete qualification, not a guest failure
-classification. Logs already written survive failure and are uploaded.
-Each run prints the host CPU vendor, model, microcode and kernel to the job
-log before execution, because a failed run writes no receipt; a failed
-execution also prints the last 40 lines of its log there.
+The hardware workflow runs ten import replicas on hosted runners, which draw
+Intel and AMD hosts. A snapshot restores only on a host of the CPU vendor that
+captured it, because the x87 last-instruction pointer reaches guest RAM: after
+an x87 instruction such as `fstpl`, Intel records its address and AMD records
+zero when no x87 exception is pending, and the guest kernel's own `XSAVE`
+copies that field into its FPU image without a VM exit. A cross-vendor
+continuation therefore diverges in whole state even when READY state and guest
+readback match, and KVM's
+[x87 errata](https://docs.kernel.org/virt/kvm/x86/errata.html) explain why
+CPUID absence flags do not make the hardware behave uniformly.
+
+The aggregate passes when every import ran on a distinct host, at least two
+imports ran, at least one import (`minimum_same_vendor_matches`) on a host of
+the exporter's vendor matched every raw and composed oracle, and every import
+on a host of the other vendor ended in the exact `HostCpuVendorMismatch`
+refusal (`refused-host-vendor-unchanged`). Each import's recorded target vendor
+must match its retained `/proc/cpuinfo`, and its recorded source vendor must
+match the exporter's. A same-vendor import refused for its core class is
+retained but does not count as a match. A cross-vendor import that is admitted,
+or refused for any other reason, fails the aggregate. A run that draws no
+same-vendor importer, or whose same-vendor importers were all refused for their
+core class, is `inconclusive`: the verdict records that outcome and the
+comparison exits with status 2 instead of 1. The workflow treats it as a failed
+run. In ten sampled nightly runs with six importers, the exporter's vendor
+drew two to five importers and AMD hosts were 26 of 60; at that mix, ten
+importers leave about a 0.1% chance per run of an inconclusive draw, more when
+the runner pool favors one vendor. Missing jobs, malformed
+receipts, changed artifacts, substituted cuts and contradictory observations
+fail with outcome `failed` or `diverged`. Bounds that expire mean incomplete
+qualification, not a guest failure classification. Logs already written
+survive failure and are uploaded. Each run prints the host CPU vendor, model,
+microcode and kernel to the job log before execution, because a failed run
+writes no receipt; a failed execution also prints the last 40 lines of its log
+there.
 
 The registry describes required oracles rather than recording a passing result.
-At source `9673f33363395f0850cd2cb5e704432d33434180`,
-[run 39159236856](https://github.com/pH14/harmony/actions/runs/39159236856)
-passes the AMD export and five AMD imports; one hosted import matches READY and
-guest readback but fails the raw DONE whole-state comparison. Nested Intel KVM
-reproduces the same failure using the identical retained executable and AMD cut:
-`536a76dab595357cf7e9e8d217d14a5ba06b535150964b1d2d8a98ca16b1ae25`
-versus expected
-`44e55f8d96e950e7c063464974e03532032f32ebae03989de2337a2db47dd126`.
-Diagnostic source `e82aa7e03bb04fa0dbad1c84ce5c219e4ed8fd5e` retains
-the exact DONE state separately from that qualification binary. Direct AMD
-diagnostic results are retained by [run 39160291556](https://github.com/pH14/harmony/actions/runs/39160291556)
-and compared with the independently verified nested Intel reproduction. The difference
-is x87 FIP: Intel saves the post-cut `fstpl` address `0x4011ab` in CPU state,
-encoded VM state and the guest kernel's FPU image in RAM; the AMD expected
-state has zero. Changing only these three values in an offline diagnostic copy
-reproduces the expected AMD hash. This localizes the failure; it is not an
-allowed state normalization. KVM's
-[x87 errata](https://docs.kernel.org/virt/kvm/x86/errata.html)
-explain why CPUID absence flags do not force uniform native behavior.
-
-Same-vendor receipts establish only their named finite workload and host pairs.
-Cross-vendor whole-state identity is unqualified, and the unchanged strict
-comparison and aggregate reject it. Equal guest readbacks do not close this gap.
-CPU warnings remain advisory, standard libraries remain supported, and
+A passing aggregate qualifies continuation of the named workload across
+distinct hosts of the exporter's vendor, and shows that every drawn host of the
+other vendor refuses the snapshot before changing the target. Equal guest
+readbacks do not stand in for whole-state identity. CPU warnings remain
+advisory, standard libraries remain supported, and
 [#733](https://github.com/pH14/harmony/issues/733) retains the broader CPU
-portability limits. These dated results must not be relabeled as evidence for
-another source or executable.
+portability limits.
 
 This cell qualifies only the named finite Linux workload and actual admitted
 host pairs. It does not qualify arbitrary applications, nested virtualization,
@@ -228,7 +237,7 @@ and its debug-register table do not establish `KVM_GET_REG_LIST` coverage.
 
 The [execution assurance contract](../../consonance/execution-contract/README.md)
 keeps finite qualification separate from ordinary execution. Its closed
-candidate assessments retain the failed cross-vendor continuation above and
+candidate assessments retain a failed cross-vendor continuation and
 UML's unavailable whole-state capability. No production whole-composition
 contract currently has the complete required transformation matrix, so an
 explicit qualification request refuses at Session/worker/UML admission. Ordinary

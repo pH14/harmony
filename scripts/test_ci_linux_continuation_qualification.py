@@ -39,25 +39,28 @@ class ContinuationQualificationTests(unittest.TestCase):
             (self.exported / "cut" / name).write_text(OBSERVATION if name == "observation.txt" else "None" if name == "host-class.txt" else ORACLES if name in ("oracles.txt", "control-oracles.txt") else name)
         self.cut = L.hashes(self.exported / "cut", L.CUT_FILES)
         self.original = self.receipt(self.exported, 1, "AuthenticAMD", "local")
-        self.imports = [self.receipt(self.root / str(i), i, "GenuineIntel", "import") for i in (2, 3)]
+        self.imports = [self.receipt(self.root / "2", 2, "AuthenticAMD", "import"),
+                        self.receipt(self.root / "3", 3, "GenuineIntel", "import", "refused-host-vendor-unchanged")]
         self.output = self.root / "verdict.json"
         identity = patch.object(L, "identity", return_value=self.artifact)
         identity.start()
         self.addCleanup(identity.stop)
 
-    def receipt(self, directory, number, vendor, kind, status="matched", observation=OBSERVATION):
+    def receipt(self, directory, number, vendor, kind, status="matched", observation=OBSERVATION, source_vendor="AuthenticAMD", target_vendor=None):
         directory.mkdir(exist_ok=True)
         if kind == "local":
             log = f"X3_REUSED=refused-amd-unchanged-usable\nX3_RAM_NEGATIVE=detected\nX3_CPU_NEGATIVE=detected\nX3_OBSERVATION={observation}\nX3_LOCAL=uninterrupted,capture-neutral,fresh,pressure,reused-or-refused\n"
         else:
-            log = f"X3_SOURCE_CLASS=None\nX3_TARGET_CLASS={'None' if status == 'matched' else 'Some(Performance)'}\nX3_IMPORT={status}\n" + (f"X3_OBSERVATION={observation}\n" if status == "matched" else "")
+            target_class = "Some(Performance)" if status == "refused-host-core-class-unchanged" else "None"
+            log = (f"X3_SOURCE_CLASS=None\nX3_TARGET_CLASS={target_class}\nX3_SOURCE_VENDOR={source_vendor}\n"
+                   f"X3_TARGET_VENDOR={target_vendor or vendor}\nX3_IMPORT={status}\n" + (f"X3_OBSERVATION={observation}\n" if status == "matched" else ""))
         if kind == "local" or status == "matched":
             log += ORACLE_LOG
         if kind == "local":
             log += SEED_LOG
         log += "test result: ok. 1 passed; 0 failed; 0 ignored;\n"
         (directory / "execution.log").write_text(log)
-        Q.write(directory / "receipt.json", {"version": 3, "cell": L.cell(), "artifact": self.artifact,
+        Q.write(directory / "receipt.json", {"version": L.VERSION, "cell": L.cell(), "artifact": self.artifact,
             "kind": kind, "host": {"instance_id": f"12345678-1234-1234-1234-{number:012d}",
                 "hostname": "reused-runner-name", "kernel": "linux", "vendor": vendor, "cpuinfo": f"vendor_id : {vendor}\n"},
             "log_sha256": Q.digest(directory / "execution.log"), "evidence": L.evidence(log, kind), "cut": self.cut})
@@ -71,25 +74,76 @@ class ContinuationQualificationTests(unittest.TestCase):
         record[field] = value
         Q.write(path, record)
 
-    def test_supported_cross_vendor_migration_qualifies(self):
+    def test_same_vendor_match_and_cross_vendor_refusal_qualify(self):
         self.compare()
+        verdict = Q.read(self.output)
+        self.assertEqual(verdict["outcome"], "matched")
+        self.assertEqual([entry["outcome"] for entry in verdict["imports"]], ["matched", "refused-host-vendor-unchanged"])
+
+    def test_same_vendor_matches_alone_qualify(self):
+        self.compare([self.imports[0], self.receipt(self.root / "amd", 4, "AuthenticAMD", "import")])
         self.assertEqual(Q.read(self.output)["outcome"], "matched")
 
-    def test_explicit_refusal_retained_but_cannot_qualify_cross_vendor(self):
-        refusal = self.receipt(self.root / "refused", 4, "GenuineIntel", "import", "refused-host-core-class-unchanged")
-        same_vendor = self.receipt(self.root / "amd", 5, "AuthenticAMD", "import")
-        with self.assertRaisesRegex(ValueError, "cross-vendor"):
-            self.compare([refusal, same_vendor])
-        verdict = Q.read(self.output)
-        self.assertEqual(verdict["outcome"], "inconclusive")
-        self.assertEqual(verdict["imports"][0]["outcome"], "refused-host-core-class-unchanged")
-        self.compare([refusal, self.imports[0]])
+    def test_cross_vendor_import_must_end_in_vendor_refusal(self):
+        evidence = (self.imports[1].parent / "execution.log").read_text()
+        for status in ("matched", "refused-host-core-class-unchanged"):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "admission outcome"):
+                L.evidence(evidence.replace("refused-host-vendor-unchanged", status), "import")
+        admitted = self.receipt(self.root / "admitted", 4, "GenuineIntel", "import", source_vendor="GenuineIntel")
+        with self.assertRaisesRegex(ValueError, "source vendor"):
+            self.compare([self.imports[0], admitted])
+        self.assertEqual(Q.read(self.output)["outcome"], "failed")
 
-    def test_missing_and_repeated_hosts_are_inconclusive(self):
-        for imports in ([], self.imports[:1], [self.imports[0], self.imports[0]], [self.original]):
-            with self.subTest(imports=imports), self.assertRaises(ValueError):
+    def test_same_vendor_import_cannot_claim_vendor_refusal(self):
+        refused = self.receipt(self.root / "refused", 4, "AuthenticAMD", "import", "refused-host-vendor-unchanged",
+                               source_vendor="GenuineIntel")
+        with self.assertRaisesRegex(ValueError, "source vendor"):
+            self.compare([self.imports[0], refused])
+        self.assertEqual(Q.read(self.output)["outcome"], "failed")
+        log = (self.imports[0].parent / "execution.log").read_text()
+        with self.assertRaisesRegex(ValueError, "admission outcome"):
+            L.evidence(log.replace("X3_IMPORT=matched", "X3_IMPORT=refused-host-vendor-unchanged"), "import")
+
+    def test_target_vendor_must_match_cpu_inventory(self):
+        relabeled = self.receipt(self.root / "relabeled", 4, "AuthenticAMD", "import", "refused-host-vendor-unchanged",
+                                 target_vendor="GenuineIntel")
+        with self.assertRaisesRegex(ValueError, "target vendor does not match retained CPU inventory"):
+            self.compare([self.imports[0], relabeled])
+        self.assertEqual(Q.read(self.output)["outcome"], "failed")
+
+    def test_vendor_markers_are_required_and_known(self):
+        log = (self.imports[0].parent / "execution.log").read_text()
+        for key in ("X3_SOURCE_VENDOR", "X3_TARGET_VENDOR"):
+            changed = "\n".join(line for line in log.splitlines() if not line.startswith(key))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "missing"):
+                L.evidence(changed, "import")
+        with self.assertRaisesRegex(ValueError, "SOURCE_VENDOR"):
+            L.evidence(log.replace("X3_SOURCE_VENDOR=AuthenticAMD", "X3_SOURCE_VENDOR=HygonGenuine"), "import")
+
+    def test_no_same_vendor_match_is_inconclusive_not_failed(self):
+        class_refused = self.receipt(self.root / "class", 4, "AuthenticAMD", "import", "refused-host-core-class-unchanged")
+        other = self.receipt(self.root / "intel", 5, "GenuineIntel", "import", "refused-host-vendor-unchanged")
+        for imports in ([self.imports[1], other], [class_refused, self.imports[1]]):
+            with self.subTest(imports=imports), self.assertRaises(L.Inconclusive):
                 self.compare(imports)
-            self.assertEqual(Q.read(self.output)["outcome"], "inconclusive")
+            verdict = Q.read(self.output)
+            self.assertEqual(verdict["outcome"], "inconclusive")
+            self.assertIn("same-vendor", verdict["reason"])
+        self.assertEqual(verdict["imports"][0]["outcome"], "refused-host-core-class-unchanged")
+        arguments = ["compare", str(self.root), str(self.original), str(self.output), str(self.imports[1]), str(other)]
+        with patch.object(sys, "argv", ["qualify-linux-continuation.py", *arguments]), redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(L.main(), 2)
+        self.assertIn("inconclusive", stderr.getvalue())
+        with patch.object(sys, "argv", ["qualify-linux-continuation.py", *arguments[:4], str(self.imports[0])]), redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(L.main(), 1)
+        self.assertIn("refused", stderr.getvalue())
+
+    def test_missing_and_repeated_hosts_fail(self):
+        for imports in ([], self.imports[:1], [self.imports[0], self.imports[0]], [self.original]):
+            with self.subTest(imports=imports), self.assertRaises(ValueError) as raised:
+                self.compare(imports)
+            self.assertNotIsInstance(raised.exception, L.Inconclusive)
+            self.assertEqual(Q.read(self.output)["outcome"], "failed")
 
     def test_different_binary_or_kernel_cannot_share_evidence(self):
         for name in L.FILES:
@@ -109,7 +163,7 @@ class ContinuationQualificationTests(unittest.TestCase):
             self.compare()
 
     def test_changed_guest_observation_is_divergent(self):
-        self.imports[0] = self.receipt(self.root / "different", 6, "GenuineIntel", "import", observation=OBSERVATION.replace("1", "2"))
+        self.imports[0] = self.receipt(self.root / "different", 6, "AuthenticAMD", "import", observation=OBSERVATION.replace("1", "2"))
         with self.assertRaisesRegex(ValueError, "contradiction"):
             self.compare()
         self.assertEqual(Q.read(self.output)["outcome"], "diverged")
@@ -127,7 +181,7 @@ class ContinuationQualificationTests(unittest.TestCase):
 
     def test_changed_latent_state_or_history_is_divergent_with_equal_output(self):
         for key in ("DONE_STATE", "CONTROL_DONE_STATE", "TERMINAL_STATE", "CONTROL_TERMINAL_STATE", "CONTROL_DONE_HISTORY", "CONTROL_TERMINAL_HISTORY"):
-            changed = self.receipt(self.root / key, 8, "GenuineIntel", "import")
+            changed = self.receipt(self.root / key, 8, "AuthenticAMD", "import")
             log = changed.parent / "execution.log"
             lines = log.read_text().splitlines()
             lines = [line[:-1] + ("f" if line[-1] != "f" else "e") if line.startswith("X3_" + key + "=") else line for line in lines]
@@ -159,7 +213,7 @@ class ContinuationQualificationTests(unittest.TestCase):
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
                 L.execution_oracles(ORACLE_LOG.replace(old, new))
         record = Q.read(self.original)
-        record["version"] = 2
+        record["version"] = L.VERSION - 1
         Q.write(self.original, record)
         with self.assertRaisesRegex(ValueError, "mismatched"):
             self.compare()
@@ -210,9 +264,9 @@ class ContinuationQualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "IMPORT"):
             L.evidence("X3_IMPORT=some-error\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n", "import")
 
-    def test_vendor_cannot_be_substituted_for_cross_vendor_credit(self):
-        host = Q.read(self.imports[0])["host"]
-        self.alter(self.imports[0], "host", {**host, "vendor": "AuthenticAMD"})
+    def test_vendor_cannot_be_substituted_for_same_vendor_credit(self):
+        host = Q.read(self.imports[1])["host"]
+        self.alter(self.imports[1], "host", {**host, "vendor": "AuthenticAMD"})
         with self.assertRaisesRegex(ValueError, "CPU inventory"):
             self.compare()
 
@@ -220,7 +274,7 @@ class ContinuationQualificationTests(unittest.TestCase):
         self.compare()
         with patch.object(L, "identity", side_effect=ValueError("identity mismatch")), self.assertRaises(ValueError):
             self.compare()
-        self.assertEqual(Q.read(self.output)["outcome"], "inconclusive")
+        self.assertEqual(Q.read(self.output)["outcome"], "failed")
 
     def test_registry_rejects_unknown_or_duplicate_oracles(self):
         registry = Q.read(L.REGISTRY)
@@ -234,7 +288,7 @@ class ContinuationQualificationTests(unittest.TestCase):
         self.compare()
         with patch.object(L, "cell", side_effect=ValueError("invalid registry")), self.assertRaises(ValueError):
             self.compare()
-        self.assertEqual(Q.read(self.output)["outcome"], "inconclusive")
+        self.assertEqual(Q.read(self.output)["outcome"], "failed")
 
     def test_failed_execution_reports_log_tail_and_keeps_log(self):
         log = self.root / "execution.log"
@@ -271,6 +325,7 @@ class ContinuationQualificationTests(unittest.TestCase):
             self.assertIn("x3-executable", steps)
             self.assertNotIn("cargo", steps)
         self.assertIn("--import-from x3-export", str(jobs["x3-import"]["steps"]))
+        self.assertEqual(jobs["x3-import"]["strategy"]["matrix"]["replica"], list(range(1, 11)))
         self.assertIn("x3-compare", jobs["check"]["needs"])
 
 

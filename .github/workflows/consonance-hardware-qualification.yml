@@ -454,7 +454,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [1, 2, 3, 4, 5, 6]
+        # Ten replicas make a draw with no importer of the exporter's CPU
+        # vendor, which the aggregate reports as inconclusive, about 0.1% per run.
+        replica: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -503,7 +505,7 @@ jobs:
         with:
           pattern: x3-import-*
           path: x3-imports
-      - name: Require supported cross-vendor continuation
+      - name: Require same-vendor continuation and cross-vendor refusal
         run: |
           python3 scripts/qualify-linux-continuation.py compare x3-bundle \
             x3-export/receipt.json x3-qualification.json x3-imports/*/receipt.json

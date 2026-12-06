@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "cell": {
     "id": "linux-x86-kvm-composed-continuation",
     "host_class": "linux-x86_64-kvm",
@@ -15,7 +15,7 @@
       "corrupt-ram-negative",
       "omitted-simd-negative",
       "cross-host-fresh-restore",
-      "cross-vendor-fresh-restore",
+      "cross-vendor-refusal",
       "whole-vmm-checkpoints",
       "ordered-control-history",
       "bounded-conformance",
@@ -25,10 +25,12 @@
       "after-done-history-negative"
     ],
     "unsupported": [
+      "host-cpu-vendor-mismatch",
       "host-core-class-mismatch",
       "amd-reused-vcpu"
     ],
     "minimum_import_hosts": 2,
+    "minimum_same_vendor_matches": 1,
     "seeds": [
       "0028c0ffee5eedc0",
       "0028c0ffee5fedc0"
