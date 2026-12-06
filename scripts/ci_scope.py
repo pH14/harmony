@@ -15,6 +15,7 @@ SCENARIOS = (
     "harmony_oci",
     "harmony_languages",
     "harmony_harness",
+    "harmony_faults",
     "consonance_platform",
     "consonance_kvm",
 )
@@ -58,6 +59,10 @@ def selected(paths):
             result["harmony_languages"] = True
         if path.startswith("workloads/harness/"):
             result["harmony_harness"] = True
+        if path.startswith(("workloads/faults/", "workloads/fault-policy/", "consonance/harmony-linux/supervisor/",
+                            "consonance/harmony-linux/linux/", "consonance/process-proto/", "cli/src/adapters/faults/")) \
+                or path in ("workloads/harness/image/go-env.sh", "workloads/languages/reviewed/bookworm-x86_64.txt"):
+            result["harmony_faults"] = True
         if path.startswith("cli/"):
             result["harmony_oci"] = result["consonance_platform"] = True
         if path.startswith("consonance/"):

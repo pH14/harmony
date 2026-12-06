@@ -71,6 +71,7 @@ PR_ARTIFACT_BUILD_BUDGETS = {
 PR_EXTENDED_CHECK_BUDGETS = {
     (f"{WORKFLOW_DIR}/harmony-workloads-languages-checks.yml", "C Investigation"): 35,
     (f"{WORKFLOW_DIR}/harmony-workloads-languages-checks.yml", "Harness Kit"): 30,
+    (f"{WORKFLOW_DIR}/harmony-workloads-oci-checks.yml", "Disk Fail Once"): 30,
     (f"{WORKFLOW_DIR}/consonance-analysis.yml", "Miri — <Crate>"): 45,
 }
 PR_TIMEOUT_EXPRESSIONS = {
@@ -739,6 +740,10 @@ HARMONY_OCI_CHECKS = Workflow(
             ignored_tests=OCI_PLATFORM_TESTS,
             scope="consonance_platform",
             select="rust_checks"),
+        Job("Disk Fail Once", "pr", 30,
+            exception="The job builds the paired CLI and the test image before the "
+                      "bounded guest replays of the harmony-once device-mapper target.",
+            scope="harmony_faults", select="rust_checks"),
         Job("PostgreSQL", "pr", 15, scope="harmony_oci", select="rust_checks"),
         Job("Docker", "full", 90,
             exception="Building the pinned Docker workload image and booting it "
@@ -937,6 +942,7 @@ SCOPE_KINDS = {
     "harmony_oci": (HARMONY_OCI_CHECKS.name,),
     "harmony_languages": (HARMONY_LANGUAGES_CHECKS.name,),
     "harmony_harness": (HARMONY_LANGUAGES_CHECKS.name,),
+    "harmony_faults": (HARMONY_OCI_CHECKS.name,),
     "consonance_platform": (CONSONANCE_CHECKS.name, HARMONY_OCI_CHECKS.name),
     "consonance_kvm": (CONSONANCE_CHECKS.name,),
     "kani": (CONSONANCE_ANALYSIS.name,),

@@ -235,6 +235,8 @@ Every job declares a trigger class.
   a 35-minute exception for its bounded branch and search continuation under
   sealed-host identity checks. The `Harness Kit` job has a 30-minute
   exception for building one instrumented target image from source.
+  The `Disk Fail Once` job has a 30-minute exception for building the paired
+  CLI and the test image before its guest replays.
   The selected `snapshot-store` Miri check has a 45-minute exception for the
   Store's full resident-verification suite. The selected `vmm-backend` and
   `consonance-client` Miri checks retain 30-minute exceptions for interpreted
@@ -604,6 +606,18 @@ release and `GOTOOLCHAIN=local`. It then builds the single-member etcd 3.5.5
 target image from pinned source and runs `native.py --no-faults` against it
 for 30 seconds, which must report `clean` with a decided check over at least
 one operation and a workload driver that is still running.
+
+The OCI workflow's `Disk Fail Once` job runs when a change reaches
+`workloads/faults/`, `workloads/fault-policy/`, the supervisor,
+`consonance/harmony-linux/linux/`, `consonance/process-proto/`,
+`cli/src/adapters/faults/`, or the test image's two copied inputs
+`workloads/harness/image/go-env.sh` and
+`workloads/languages/reviewed/bookworm-x86_64.txt`, under the `harmony_faults`
+selection kind. It restores the exact x86-64 guest runtime,
+builds the paired CLI, pulls the two base images pinned by digest in the test's
+Dockerfile, and runs `workloads/faults/tests/disk-fail-once/run.sh` on the
+hosted runner's KVM. The job fails unless `check.py` prints `PASS`, and it
+uploads the report directory when it fails.
 
 ## Repository maintenance
 

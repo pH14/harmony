@@ -168,6 +168,79 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  disk-fail-once:
+    name: Disk Fail Once
+    needs: [scope, exact-runtime-artifacts]
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push') && needs.scope.outputs.rust_checks == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Determine whether this check is applicable
+        id: scope
+        uses: ./.github/actions/ci-scope
+        with:
+          kind: harmony_faults
+      - name: Install pinned toolchain and musl linker
+        if: steps.scope.outputs.enabled == 'true'
+        run: |
+          rustup toolchain install "$HARMONY_RUST_TOOLCHAIN" --profile minimal
+          rustup default "$HARMONY_RUST_TOOLCHAIN"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: Swatinem/rust-cache@v2
+        if: steps.scope.outputs.enabled == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: harmony-oci-postgresql-cli-package
+      - name: Restore the qualified guest runtime
+        if: steps.scope.outputs.enabled == 'true'
+        uses: ./.github/actions/platform-runtime
+        with:
+          report: disk-fail-once-report
+      - name: Build the paired CLI
+        if: steps.scope.outputs.enabled == 'true'
+        run: bash scripts/build-consonance-cli-pair.sh paired-cli
+      - name: Enable the hardware backend
+        if: steps.scope.outputs.enabled == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Allow unprivileged user namespaces for rootless podman
+        if: steps.scope.outputs.enabled == 'true'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Pull the pinned base images
+        if: steps.scope.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          dockerfile=workloads/faults/tests/disk-fail-once/Dockerfile
+          for arg in DEBIAN_IMAGE GO_IMAGE; do
+            image=$(sed -n "s/^ARG ${arg}=//p" "$dockerfile")
+            test -n "$image"
+            podman pull --platform linux/amd64 "$image"
+          done
+      - name: Replay the write, flush and commit failures
+        if: steps.scope.outputs.enabled == 'true'
+        run: |
+          set -o pipefail
+          timeout -k 10 900 workloads/faults/tests/disk-fail-once/run.sh \
+            paired-cli/harmony "$HARMONY_PLATFORM_KERNEL" "$HARMONY_PLATFORM_INITRAMFS" \
+            disk-fail-once-report/run 2>&1 | tee disk-fail-once-report/run.log
+          grep -Fxq PASS disk-fail-once-report/run.log
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.scope.outputs.enabled == 'true'
+        with:
+          name: harmony-oci-disk-fail-once-${{ github.run_id }}
+          path: disk-fail-once-report
+          if-no-files-found: error
+          retention-days: 14
+
   postgresql:
     name: PostgreSQL
     needs: [scope, exact-runtime-artifacts, postgresql-cli-package]
