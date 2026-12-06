@@ -865,20 +865,25 @@ KVM preparation round-trips FPU state without executing a guest instruction,
 while preserving modeled RAM, CPU fields other than hardware XSAVE presence,
 and execution accounting. Raw XSAVE presence remains restoration metadata; the
 logical projection below decides how it enters identity. The execution
-requirement is one qualified host core type for related boots and restores;
+requirement is one qualified host core type for each VM's boots and restores;
 see the backend README for affinity admission and its limits. On Linux KVM
-hosts reporting P-core/E-core topology, the captured
-class is bound into the x86 snapshot contract and the raw CPU state. Portable
-import and raw backend restore refuse a different class before changing the
-guest. A changed thread-affinity mask also refuses capture and restore. Hosts
-without reported class masks and without a hybrid CPUID indication require
-placement qualification; a host reporting hybrid CPUID without the masks is
-refused. Cross-host placement and broader XSAVE state lie outside the
-qualified set.
-A mock-backed test runs in ordinary CI to enforce the VMM contract binding.
-The live cross-class qualification runs during pre-push on a Linux KVM host
-only when both P and E cores are accessible; it fails if that requirement
-disappears before the test starts.
+hosts reporting P-core/E-core topology, the captured class is bound into the
+stored x86 snapshot contract and the raw CPU record, so portable import and raw
+backend restore refuse a different class before changing the guest, with
+`SnapshotError::HostCoreClassMismatch` naming both classes. The class is host
+placement, not guest state: the whole-state hash projects it out of the vCPU
+and hashes the unbound contract. A guest booted and replayed on P cores
+therefore hashes the same as the same input on E cores, so certificates and
+replay checks carry across classes, while raw state still restores only on
+the class that captured it. A changed thread-affinity mask also refuses
+capture and restore. Hosts without reported class masks and without a hybrid
+CPUID indication require placement qualification; a host reporting hybrid
+CPUID without the masks is refused. Cross-host placement and broader XSAVE
+state lie outside the qualified set.
+A mock-backed test runs in ordinary CI to enforce the contract binding and the
+class-free state hash. The live cross-class qualification runs during pre-push
+on a Linux KVM host only when both P and E cores are accessible; it fails if
+that requirement disappears before the test starts.
 
 The supported x86 workload is the shipped 64-bit Linux kernel and initramfs on
 a 64-bit host. Application bitness is separate: 32-bit compatibility-mode
@@ -946,7 +951,10 @@ absent from the canonical image. The condition is decided from the snapshot
 bytes alone, so it needs no list of approved guests. Every other presence bit,
 canonical component byte, MXCSR and all non-CPU state remain significant. Both
 VCPU and VMST hashing use the same projection through
-`Vendor::logical_identity_vcpu`. `save_vm_state` and portable exports retain the
+`Vendor::logical_identity_vcpu`, which also clears the host core class; VMST
+hashing then carries the contract without the class binding, and
+`Vendor::project_logical_snapshot` applies the same contract to imported
+artifacts. `save_vm_state` and portable exports retain the
 complete original metadata for restoration: equal logical identities can
 therefore have different artifact bytes and artifact checksums.
 

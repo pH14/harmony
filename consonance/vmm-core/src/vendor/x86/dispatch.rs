@@ -632,25 +632,39 @@ impl<B: Backend<A = X86>> Vmm<B> {
             }
             s.nested_state = Some(bytes);
         }
-        s.contract_hash = self.snapshot_contract_hash_x86();
+        s.contract_hash = self.contract_hash_for_class_x86(vcpu.host_core_class);
         s
     }
 
-    fn snapshot_contract_hash_x86(&self) -> [u8; 32] {
+    pub(crate) fn contract_hash_for_class_x86(
+        &self,
+        class: Option<vmm_backend::HostCoreClass>,
+    ) -> [u8; 32] {
         let base = self
             .devices
             .nested_host
             .as_ref()
             .map_or_else(contract::contract_hash, contract::NestedHostContract::hash);
-        bind_host_core_class(base, self.backend.host_core_class())
+        bind_host_core_class(base, class)
     }
 
     pub(crate) fn validate_restore_x86(
         &self,
         s: &vm_state::VmState,
     ) -> Result<(VcpuState, u64, X86RestorePrep), VmmError> {
-        if s.contract_hash != self.snapshot_contract_hash_x86() {
-            return Err(VmmError::Snapshot(SnapshotError::ContractMismatch));
+        let current = self.backend.host_core_class();
+        if s.contract_hash != self.contract_hash_for_class_x86(current) {
+            let saved = [
+                None,
+                Some(vmm_backend::HostCoreClass::Performance),
+                Some(vmm_backend::HostCoreClass::Efficiency),
+            ]
+            .into_iter()
+            .find(|&class| self.contract_hash_for_class_x86(class) == s.contract_hash);
+            return Err(VmmError::Snapshot(match saved {
+                Some(saved) => SnapshotError::HostCoreClassMismatch { saved, current },
+                None => SnapshotError::ContractMismatch,
+            }));
         }
         match (self.devices.nested_host.as_ref(), &s.nested_state) {
             (Some(contract), Some(bytes)) => contract
@@ -903,10 +917,6 @@ pub(crate) fn encode_vcpu_state(s: &VcpuState) -> Vec<u8> {
         v.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         v.extend_from_slice(bytes);
     }
-    if let Some(class) = s.host_core_class {
-        v.extend_from_slice(b"HCLS");
-        v.push(class as u8);
-    }
     v
 }
 
@@ -1097,9 +1107,6 @@ pub(crate) fn vcpu_components(s: &VcpuState, out: &mut Vec<(&'static str, [u8; 3
     }
     if let Some(bytes) = &s.nested_state {
         out.push(("nested-state", dig(bytes)));
-    }
-    if let Some(class) = s.host_core_class {
-        out.push(("host-core-class", dig(&[class as u8])));
     }
     out.push(("xsave-extended", part(576, xs.len())));
 }
@@ -1453,7 +1460,7 @@ mod tests {
     }
 
     #[test]
-    fn host_core_class_binds_raw_and_portable_identity() {
+    fn host_core_class_binds_the_contract_and_not_the_vcpu_identity() {
         use vmm_backend::HostCoreClass::{Efficiency, Performance};
         let base = contract::contract_hash();
         let p = bind_host_core_class(base, Some(Performance));
@@ -1466,16 +1473,13 @@ mod tests {
         let mut state = xsave_state(None);
         let unreported = encode_vcpu_state(&state);
         state.host_core_class = Some(Performance);
-        let p_state = encode_vcpu_state(&state);
+        assert_eq!(encode_vcpu_state(&state), unreported);
         state.host_core_class = Some(Efficiency);
-        let e_state = encode_vcpu_state(&state);
-        assert_ne!(p_state, e_state);
-        assert_ne!(p_state, unreported);
-        assert_ne!(e_state, unreported);
+        assert_eq!(encode_vcpu_state(&state), unreported);
     }
 
     #[test]
-    fn mock_host_core_class_binds_vmm_snapshot_restore() {
+    fn mock_host_core_class_binds_restore_but_not_the_state_hash() {
         use vmm_backend::HostCoreClass::{Efficiency, Performance};
 
         let build = |class| {
@@ -1490,6 +1494,7 @@ mod tests {
         let mut source_memory = source.guest_memory().to_vec();
         source_memory[0x100] = 0x5a;
         source.restore_guest_memory(&source_memory).unwrap();
+        let source_hash = source.state_hash().unwrap();
         let saved = source.save_vm_state().unwrap();
         let saved = vm_state::VmState::decode(&saved.encode().unwrap()).unwrap();
         assert_eq!(
@@ -1501,16 +1506,29 @@ mod tests {
         let mut same_class = build(Performance);
         same_class.restore_snapshot(&memory, &saved).unwrap();
         assert_eq!(same_class.guest_memory(), &memory);
+        assert_eq!(same_class.state_hash().unwrap(), source_hash);
 
         let mut other_class = build(Efficiency);
         let before_hash = other_class.state_hash().unwrap();
         let before_memory = other_class.guest_memory().to_vec();
-        assert!(matches!(
-            other_class.restore_snapshot(&memory, &saved),
-            Err(VmmError::Snapshot(SnapshotError::ContractMismatch))
-        ));
+        let Err(VmmError::Snapshot(
+            refusal @ SnapshotError::HostCoreClassMismatch {
+                saved: Some(Performance),
+                current: Some(Efficiency),
+            },
+        )) = other_class.restore_snapshot(&memory, &saved)
+        else {
+            panic!("a performance-core snapshot must be refused on efficiency cores");
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "snapshot was captured on performance cores and this VM runs on efficiency cores; \
+             restore it on the core class that captured it"
+        );
         assert_eq!(other_class.state_hash().unwrap(), before_hash);
         assert_eq!(other_class.guest_memory(), before_memory);
+        other_class.restore_guest_memory(&memory).unwrap();
+        assert_eq!(other_class.state_hash().unwrap(), source_hash);
     }
 
     #[test]

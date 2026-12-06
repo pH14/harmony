@@ -34,6 +34,23 @@ pub enum SnapshotError {
     DeviceRestore(&'static str),
     #[error("contract hash mismatch: snapshot taken under a different CPU/MSR contract")]
     ContractMismatch,
+    #[error(
+        "snapshot was captured on {} and this VM runs on {}; restore it on the core class that captured it",
+        core_class_name(*.saved),
+        core_class_name(*.current)
+    )]
+    HostCoreClassMismatch {
+        saved: Option<vmm_backend::HostCoreClass>,
+        current: Option<vmm_backend::HostCoreClass>,
+    },
+}
+
+fn core_class_name(class: Option<vmm_backend::HostCoreClass>) -> &'static str {
+    match class {
+        Some(vmm_backend::HostCoreClass::Performance) => "performance cores",
+        Some(vmm_backend::HostCoreClass::Efficiency) => "efficiency cores",
+        None => "a host that reports no core class",
+    }
 }
 
 pub struct SnapshotEngine {

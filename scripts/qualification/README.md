@@ -132,12 +132,12 @@ The exporter retains RAM, encoded raw VM state, raw checkpoint oracles, the
 composed portable snapshot and its oracles, the expected guest record and
 source backend core class. Importers validate every file hash before running
 both raw and composed portable restoration. A raw core-class mismatch must
-produce the public `ContractMismatch` admission error, leave CPU, RAM, virtual
-time and serial state unchanged, then successfully restore and continue an
-admitted local snapshot in that same target. Arbitrary errors never count as
-unsupported combinations. Accepted imports reproduce READY/DONE/terminal whole
-state hashes, exact guest observations and continuation work, and the composed
-portable path's cumulative event history. The aggregate rejects a changed hash
+produce the public `HostCoreClassMismatch` admission error naming both classes,
+leave CPU, RAM, virtual time and serial state unchanged, then successfully
+restore and continue an admitted local snapshot in that same target. Arbitrary
+errors never count as unsupported combinations. Accepted imports reproduce
+READY/DONE/terminal whole state hashes, exact guest observations and
+continuation work, and the composed portable path's cumulative event history. The aggregate rejects a changed hash
 or history even if every guest-emitted field agrees. Missing oracles, a repeated
 seed, stable entropy under changed seeds, zero/unequal work, or an unexpected
 terminal outcome refuse qualification. A native planted control changes a

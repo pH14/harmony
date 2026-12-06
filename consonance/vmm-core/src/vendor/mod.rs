@@ -108,7 +108,11 @@ pub trait Vendor: Arch + Sized {
         snapshot: &Self::Snapshot,
     ) -> Result<SnapshotHashParts, VmmError>;
 
-    fn project_logical_snapshot(snapshot: &mut Self::Snapshot, vcpu: &Self::VcpuState);
+    fn project_logical_snapshot<B: Backend<A = Self>>(
+        vmm: &Vmm<B>,
+        snapshot: &mut Self::Snapshot,
+        vcpu: &Self::VcpuState,
+    );
 
     fn regs_view(vcpu: &Self::VcpuState) -> RegsView;
 

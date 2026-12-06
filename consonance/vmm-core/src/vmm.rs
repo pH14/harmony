@@ -1594,7 +1594,7 @@ where
         }
         if self.snapshot_hashing {
             let mut logical_snapshot = snapshot.clone();
-            <B::A as Vendor>::project_logical_snapshot(&mut logical_snapshot, &vcpu);
+            <B::A as Vendor>::project_logical_snapshot(self, &mut logical_snapshot, &vcpu);
             let bytes =
                 <<B::A as Vendor>::Snapshot as SnapshotRecords>::encode_for_hash(&logical_snapshot)
                     .map_err(SnapshotError::from)?;
