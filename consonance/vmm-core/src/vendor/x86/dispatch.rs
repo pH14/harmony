@@ -1488,7 +1488,9 @@ mod tests {
                 .set_policy(&vmm_backend::arch::x86::X86Policy::default())
                 .unwrap();
             backend.set_state(xsave_state(None));
-            Vmm::new(backend, crate::vmm::GuestRam::new(0x1000).unwrap())
+            let mut vmm = Vmm::new(backend, crate::vmm::GuestRam::new(0x1000).unwrap());
+            vmm.wire_snapshot_hashing();
+            vmm
         };
         let mut source = build(Performance);
         let mut source_memory = source.guest_memory().to_vec();

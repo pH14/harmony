@@ -245,7 +245,7 @@ impl Vendor for X86 {
         vcpu: &vmm_backend::VcpuState,
     ) {
         records::fill_vcpu_state(snapshot, vcpu);
-        snapshot.contract_hash = vmm.contract_hash_for_class_x86(vcpu.host_core_class);
+        snapshot.contract_hash = vmm.contract_hash_for_class_x86(None);
     }
 
     fn regs_view(vcpu: &vmm_backend::VcpuState) -> RegsView {

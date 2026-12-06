@@ -870,20 +870,24 @@ see the backend README for affinity admission and its limits. On Linux KVM
 hosts reporting P-core/E-core topology, the captured class is bound into the
 stored x86 snapshot contract and the raw CPU record, so portable import and raw
 backend restore refuse a different class before changing the guest, with
-`SnapshotError::HostCoreClassMismatch` naming both classes. The class is host
-placement, not guest state: the whole-state hash projects it out of the vCPU
-and hashes the unbound contract. A guest booted and replayed on P cores
-therefore hashes the same as the same input on E cores, so certificates and
-replay checks carry across classes, while raw state still restores only on
-the class that captured it. A changed thread-affinity mask also refuses
-capture and restore. Hosts without reported class masks and without a hybrid
-CPUID indication require placement qualification; a host reporting hybrid
-CPUID without the masks is refused. Cross-host placement and broader XSAVE
-state lie outside the qualified set.
-A mock-backed test runs in ordinary CI to enforce the contract binding and the
-class-free state hash. The live cross-class qualification runs during pre-push
-on a Linux KVM host only when both P and E cores are accessible; it fails if
-that requirement disappears before the test starts.
+`SnapshotError::HostCoreClassMismatch` naming both classes. The class is not
+part of the logical state: the whole-state hash projects it out of the vCPU
+and hashes the contract without the class binding. Equality across classes is
+checked, not assumed. A replay on one class of an input certified on the other
+must reproduce the certified whole-state hash at each certified step, and any
+guest-visible difference between the classes fails that check. Raw state still
+restores only on the class that captured it. A changed thread-affinity mask
+also refuses capture and restore. Hosts without reported class masks and
+without a hybrid CPUID indication require placement qualification; a host
+reporting hybrid CPUID without the masks is refused. Cross-host placement and
+broader XSAVE state lie outside the qualified set.
+A mock-backed test runs in ordinary CI with snapshot hashing wired. It checks
+that the stored contract binds the class, that restore on the other class is
+refused with both classes named, and that the same guest reported on either
+class has one whole-state hash. The live cross-class qualification runs during
+pre-push on a Linux KVM host only when both P and E cores are accessible; it
+checks the same refusal and that one fresh guest hashes the same on P and E
+cores, and it fails if that requirement disappears before the test starts.
 
 The supported x86 workload is the shipped 64-bit Linux kernel and initramfs on
 a 64-bit host. Application bitness is separate: 32-bit compatibility-mode

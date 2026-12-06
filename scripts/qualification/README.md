@@ -137,10 +137,11 @@ leave CPU, RAM, virtual time and serial state unchanged, then successfully
 restore and continue an admitted local snapshot in that same target. Arbitrary
 errors never count as unsupported combinations. Accepted imports reproduce
 READY/DONE/terminal whole state hashes, exact guest observations and
-continuation work, and the composed portable path's cumulative event history. The aggregate rejects a changed hash
-or history even if every guest-emitted field agrees. Missing oracles, a repeated
-seed, stable entropy under changed seeds, zero/unequal work, or an unexpected
-terminal outcome refuse qualification. A native planted control changes a
+continuation work, and the composed portable path's cumulative event history.
+The aggregate rejects a changed hash or history even if every guest-emitted
+field agrees. Missing oracles, a repeated seed, stable entropy under changed
+seeds, zero/unequal work, or an unexpected terminal outcome refuse
+qualification. A native planted control changes a
 modeled POST-port write after DONE and restores the instruction before shutdown:
 terminal state and output reconverge with equal count/time, while the terminal
 history digest and composed oracle must distinguish the executions.
