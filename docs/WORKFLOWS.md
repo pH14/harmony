@@ -355,35 +355,42 @@ the Linux runner, and names each exclusion's reason.
 A survivor is a mutant cargo-mutants reports as missed or as timed out. Every
 survivor the project already knows about is listed in the baseline for its
 family: `.cargo/mutants-baseline/consonance.tsv`, `sdk.tsv` and `harmony.tsv`.
-The rule is:
+The Consonance and SDK files do not exist yet, so their shards fail on every
+survivor until a green record run, described below, commits them. The rule is:
 
-- A survivor that is not in the baseline fails its shard and the run. A new
-  timeout is a new survivor.
+- A survivor that is not in the baseline fails its shard and the run, whether
+  it was missed or timed out. A listed mutant that times out instead of being
+  missed, or the reverse, is the same survivor and passes.
 - The baseline only shrinks. A change that adds a survivor adds a test that
-  catches it, or an exclusion in `.cargo/mutants.toml` with its reason, never a
-  baseline line.
+  catches it, or an exclusion in `.cargo/mutants.toml` with its reason. The one
+  exception is a change that renames or moves a function, or renames a binding
+  that appears in a mutation's text: that changes the keys of the function's
+  survivors, and the change may replace each old line with its new one.
 - After a test catches a listed mutant, delete its line, or lower its count, in
   the same change.
 - A run with a lost or incomplete shard fails. A night whose shards did not all
   finish is not a pass.
 
-Each baseline line is `count<TAB>kind<TAB>file<TAB>function<TAB>mutation`,
-sorted, one key per line. `kind` is `missed` or `timeout`, `function` is the
-enclosing function as cargo-mutants names it (`-` outside a function), and
-`mutation` is the mutant's description without its line and column, so edits
-elsewhere in a file do not change the key. `count` is how many survivors share
-the key, for example the same operator replaced twice in one function. An
-absent file is an empty baseline.
+Each baseline line is `count<TAB>file<TAB>function<TAB>mutation`, sorted, one
+key per line. `function` is the enclosing function as cargo-mutants names it
+(`-` outside a function), and `mutation` is the mutant's description without
+its line and column, so moving code within its function keeps the key. `count`
+is how many survivors share the key, for example the same operator replaced
+twice in one function. An absent file is an empty baseline.
 
 A shard writes `survivors.tsv` and `shard.json` beside its `mutants.out` and
-fails when any key's count exceeds the whole baseline's. A shard whose
-cargo-mutants run did not finish, or whose unmutated tree failed its tests,
-writes neither. `Mutation Testing — Results` needs every shard, runs even when
-one failed, downloads the shard artifacts and merges them per family. It fails
-when a shard is missing or a merged count exceeds the baseline. When every
-shard finished, it lists the baseline entries no shard reproduced as entries
-that can be removed, in the log and the job summary, without failing. It
-uploads the merged survivors in baseline format as the
+fails when any key's count exceeds the whole baseline's. A shard writes neither
+and fails when its cargo-mutants run did not finish, its unmutated tree failed
+its tests, or it tested no mutants. Round-robin sharding deals mutant `i` to
+shard `i mod N`, so every family has at least as many mutants as shards and an
+empty shard means an exclusion or filter swallowed it; a family smaller than
+its shard count needs fewer shards. `Mutation Testing — Results` needs every
+shard, runs even when one failed, downloads the shard artifacts and merges them
+per family. It fails when a shard is missing, when the shard sizes are not the
+round-robin split of their total, or when a merged count exceeds the baseline.
+When every shard finished, it lists the baseline entries no shard reproduced as
+entries that can be removed, in the log and the job summary, without failing.
+When it passes, it uploads the merged survivors in baseline format as the
 `consonance-mutants-baseline` or `harmony-mutants-baseline` artifact.
 
 To regenerate a baseline, dispatch the workflow in record mode, which reports
@@ -393,26 +400,35 @@ new survivors without failing on them and still fails on a lost shard:
 gh workflow run consonance-analysis.yml --ref <branch> -f job=mutants -f shard=every -f record=true
 ```
 
-Download the `consonance-mutants-baseline` artifact from that run (or
+Commit baselines only from a record run whose `Mutation Testing — Results` job
+passed: download its `consonance-mutants-baseline` artifact (or
 `harmony-mutants-baseline` for `harmony-analysis.yml`) and commit its files
 under `.cargo/mutants-baseline/`. A recorded baseline grows only when a
 reviewer accepts the new survivors it lists.
 
 Each shard runs on a hosted runner with 16 GB of memory. The
 `.github/actions/mutants-runner` action removes preinstalled toolchains the
-shard never uses, has cargo-mutants copy the tree to whichever of `/` and
-`/mnt` has more free space, and appends disk and memory use to
-`mutants/resources.log` every minute; the artifact upload includes it.
+shard never uses and sets `TMPDIR` to whichever of `/` and `/mnt` has more free
+space, where cargo-mutants copies and builds the tree. The guest SDK runs
+`--in-place` and builds in the checkout. The action appends disk and memory
+use, and the size of each copy under `TMPDIR`, to `mutants/resources.log` every
+minute; the artifact upload includes it.
 
 Some mutants signal processes they should not. Replacing `&&` with `||` in
 `uml::group_members` makes the UML process sweep send `SIGKILL` to every process
 it can see, which on a hosted runner includes the runner agent: the job ends
-with "lost communication with the server" and no logs. `MUTANTS_CONTAIN_MEMORY`
-therefore runs cargo-mutants as the first process of its own PID namespace,
-with its own `/proc`, inside a systemd scope with that memory limit. Such a
-mutant kills only the tests in the namespace, and a mutant that allocates
-without bound is killed inside the scope. cargo-mutants survives both and
-records the killed test run as a failure, which is not a survivor.
+with "lost communication with the server" and no logs. With
+`MUTANTS_CONTAIN_MEMORY` set, `scripts/run-mutants.sh` runs cargo-mutants
+through `scripts/mutants-contain.sh` in a systemd scope with that memory limit,
+and names that script as cargo-mutants' cargo. Every build and test cargo-mutants
+starts then runs in a PID namespace of its own, with its own `/proc`, under
+`scripts/mutants_init.py` as process 1, which forwards `SIGTERM` and `SIGINT`,
+reaps the orphans killed tests leave, and exits with cargo's status. Such a
+mutant kills only its own cargo run, which cargo-mutants records as a failure,
+not a survivor, and the namespace's end kills and reaps whatever it left. A
+mutant that allocates without bound is killed inside the scope. Because `sudo`
+and the setuid loader drop `TMPDIR` and reset `USER`, the script passes the
+whole exported environment again after dropping back to the invoking user.
 
 ## Caches
 

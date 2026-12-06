@@ -54,7 +54,7 @@ exclude_globs = [
     # most of this repository's hardware probes use descriptive filenames
     # rather than `main.rs`. They are the same demo/debug/box-only composition
     # glue described above, and the hosted mutation oracle cannot execute their
-    # HVF or `/dev/kvm` paths. Keep their portable library seams mutation-guarded,
+    # HVF or `/dev/kvm` paths. Keep their portable library interfaces mutation-guarded,
     # but do not count unentered probe mains as surviving library mutants.
     # A multi-file binary keeps its modules in `src/bin/<name>/`, so the glob
     # covers the whole directory, not only the files directly under `src/bin/`.
@@ -117,7 +117,7 @@ exclude_re = [
     # The non-Linux/Miri fallback for the out-of-band minor-fault profiler is
     # cfg-excluded from the Linux mutation oracle, so replacing its `None` with
     # a sentinel `Some` cannot affect that build. Linux exercises the real
-    # getrusage path and its testable seam; macOS exercises this fallback in the
+    # getrusage path and its testable accessor; macOS exercises this fallback in the
     # ordinary all-features checks. Pin the exact fallback line so the live Linux
     # accessor remains mutation-guarded.
     "consonance/vmm-core/src/control\\.rs:66:5: replace host_minor_faults -> Option<u64> with Some\\([01]\\)",
@@ -128,7 +128,7 @@ exclude_re = [
     # select only the excluded implementations.
     "consonance/host-code-identity/src/lib\\.rs:.*( in |replace )macos::",
     "consonance/host-code-identity/src/lib\\.rs:.*( in |replace )StrictExecutableGuard::",
-    # Test modules gated by a compound cfg such as `cfg(all(test, ...))` are
+    # Test modules behind a compound cfg such as `cfg(all(test, ...))` are
     # not recognized as test code. Mutating a test's own helpers has no
     # oracle, the same reasoning as `vmm_backend::contract` above.
     ": (.* in |replace )([a-z0-9_]+_)?tests::",
