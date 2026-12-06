@@ -63,6 +63,8 @@ void fuzz_json_data(const char *data, size_t size);
 #define HARMONY_FAULT_WATCH_UNKNOWN_WIDTH 16
 #define HARMONY_FAULT_WATCH_CHUNK ((size_t)4096)
 
+static void harmony_fault_before_fork(void);
+static void harmony_fault_parent_after_fork(void);
 static void harmony_fault_after_fork(void);
 
 struct harmony_fault_module {
@@ -767,7 +769,8 @@ static void harmony_fault_event_start(void)
     }
     (void)pthread_detach(thread);
     harmony_fault_unlock();
-    (void)pthread_atfork(NULL, NULL, harmony_fault_after_fork);
+    (void)pthread_atfork(harmony_fault_before_fork, harmony_fault_parent_after_fork,
+                         harmony_fault_after_fork);
 
     {
         unsigned char hello[HARMONY_FAULT_EVENT_REPORT_SIZE];
@@ -1413,8 +1416,29 @@ static void harmony_fault_watch_edge(void)
 }
 #endif
 
+static _Thread_local int harmony_fault_fork_locked;
+
+static void harmony_fault_before_fork(void)
+{
+    harmony_fault_fork_locked = harmony_fault_held == 0 && harmony_fault_lock() == 0;
+}
+
+static void harmony_fault_fork_unlock(void)
+{
+    if (harmony_fault_fork_locked == 0)
+        return;
+    harmony_fault_fork_locked = 0;
+    harmony_fault_unlock();
+}
+
+static void harmony_fault_parent_after_fork(void)
+{
+    harmony_fault_fork_unlock();
+}
+
 static void harmony_fault_after_fork(void)
 {
+    harmony_fault_fork_unlock();
     harmony_fault_events.new_sites = NULL;
     harmony_fault_events.new_site_count = 0;
     harmony_fault_events.new_site_capacity = 0;

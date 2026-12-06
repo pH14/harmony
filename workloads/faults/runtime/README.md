@@ -229,6 +229,12 @@ this process, and flag 4 is set once that park has fired. A clearing record
 leaves both unchanged, so the supervisor can still read whether the park it
 published fired after the clear has ended it.
 
+The runtime holds its event lock across `fork`, so a child never inherits a
+copy that the control thread or another application thread held at the fork
+and that no thread in the child can release. A fork from a signal handler that
+interrupted the forking thread inside the lock skips this, because returning
+from the handler releases the lock in both processes.
+
 A forked child drops the page in a `pthread_atfork` child handler, together
 with any park it inherited from the page, and marks its copy of the descriptor
 close-on-exec. It never fires its parent's parked pause and never adopts a
@@ -238,7 +244,8 @@ each case on its own node with a real `SIGSTOP` and `SIGCONT`: a record written
 before the runtime starts is adopted at its first callback; a clearing record
 disarms the park; a disarm queued while the node is stopped leaves the record
 published before the resume armed; a forked child of a node with an adopted
-park neither fires it nor adopts a later record; a process the node forked
+park neither fires it nor adopts a later record; a child forked while another
+thread of the node holds the event lock completes its callback; a process the node forked
 before its first callback acknowledges a record and never arms it; an image
 the node `exec`s maps the page and fires the record written before the `exec`;
 and an image that a forked child `exec`s fires nothing. `tests/event_test.c`

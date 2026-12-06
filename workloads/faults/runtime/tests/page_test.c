@@ -111,6 +111,32 @@ static void visit_in_child(int go, int done, int execs)
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+static void *hold_lock(void *ready)
+{
+    struct timespec held = {0, 200000000};
+
+    assert(harmony_fault_lock() == 0);
+    assert(write(*(int *)ready, "h", 1) == 1);
+    while (nanosleep(&held, &held) != 0 && errno == EINTR) {
+    }
+    harmony_fault_unlock();
+    return NULL;
+}
+
+static void visit_in_child_while_locked(int go, int done)
+{
+    int ready[2];
+    pthread_t thread;
+
+    assert(pipe(ready) == 0);
+    assert(pthread_create(&thread, NULL, hold_lock, &ready[1]) == 0);
+    assert(next_byte(ready[0]) == 'h');
+    visit_in_child(go, done, 0);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(close(ready[0]) == 0);
+    assert(close(ready[1]) == 0);
+}
+
 static void run_node(int go, int done)
 {
     harmony_instrumentation_event(1);
@@ -123,6 +149,8 @@ static void run_node(int go, int done)
             harmony_instrumentation_event(TARGET);
         else if (byte == 'x')
             exec_as("node", go, done);
+        else if (byte == 'l')
+            visit_in_child_while_locked(go, done);
         else
             visit_in_child(go, done, byte == 'e');
         assert(write(done, "d", 1) == 1);
@@ -397,6 +425,18 @@ static void a_forked_child_neither_fires_nor_adopts_its_parents_park(void)
     finish(&node);
 }
 
+static void a_child_forked_while_another_thread_holds_the_lock_still_runs(void)
+{
+    struct node node;
+
+    start(&node, 0, 0);
+    assert(write(node.go, "l", 1) == 1);
+    assert(next_byte(node.done) == 'g');
+    step(&node, 'v');
+    reports(&node, "");
+    finish(&node);
+}
+
 static void an_execed_image_maps_the_page_and_adopts_its_record(void)
 {
     struct node node;
@@ -458,6 +498,7 @@ static const struct {
     {"clear", a_clearing_record_disarms_the_park},
     {"stale-disarm", a_disarm_queued_while_stopped_leaves_the_next_park},
     {"fork", a_forked_child_neither_fires_nor_adopts_its_parents_park},
+    {"fork-locked", a_child_forked_while_another_thread_holds_the_lock_still_runs},
     {"exec", an_execed_image_maps_the_page_and_adopts_its_record},
     {"fork-exec", a_forked_child_that_execs_leaves_the_page_behind},
     {"early-fork", a_process_forked_before_the_first_callback_never_adopts_a_record},
