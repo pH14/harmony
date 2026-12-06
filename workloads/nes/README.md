@@ -270,7 +270,7 @@ and platform evidence is not uniform:
 | SMB/Consonance | `nes-backend-oracle` compares a native leg and a VM leg of `NesWorkload<SuperMarioBros>`. It passes in local runs on a Linux/KVM x86_64 host and a Linux/KVM aarch64 host, which print the same `NES_BACKEND_ORACLE_OK` line: 104 actions, 400 executions, and equal target-record and campaign-stream hashes. No repository CI VM result is claimed here. | Linux/KVM, the platform runtime, NES OCI image, a musl build of the oracle, and a caller-supplied licensed SMB ROM. |
 | Mega Man 2/native | All eight independent stage origins and the whole-game origin run through `nes-eval` as `mm2-strategy`, and each stage win replays as a witness; commercial ROMs are excluded from CI. | Pinned QuickNES core and a caller-supplied licensed MM2 ROM. |
 | Metroid/native | New-game origin passes local full-campaign replay qualification through `nes-eval`; this is not an ending claim. Commercial ROMs are excluded from CI. | Pinned QuickNES core and a caller-supplied licensed Metroid ROM. |
-| Twin Dragons/native | Unit tests are checked in, and `demos/twin-dragons/tests/campaign-oracle.mjs` compares a `nes-eval` campaign with the browser campaign; no CI lane runs it yet. | Host QuickNES core and the pinned silent-effects release ROM. |
+| Twin Dragons/native | Unit tests are checked in, and `demos/arcade/tests/campaign-oracle.mjs` compares a `nes-eval` campaign with the browser campaign; no CI lane runs it yet. | Host QuickNES core and the pinned silent-effects release ROM. |
 | Zelda/native | Unit tests are checked in and `nes-eval` runs a cold campaign from the first overworld screen; commercial ROMs are excluded from CI. | Pinned QuickNES core and a caller-supplied licensed The Legend of Zelda (USA) (Rev 1) ROM. |
 | Donkey Kong/native | Unit tests are checked in and `nes-eval` clears eight rounds from power-on on seeds 1 to 3 and ten rounds on seed 3, each with a replayed witness; commercial ROMs are excluded from CI. | Pinned QuickNES core and a caller-supplied licensed Donkey Kong (World, Rev 1) ROM. |
 | Castlevania/native | Unit tests are checked in and a short cold `nes-eval` probe replays its witness; commercial ROMs are excluded from CI. | Pinned QuickNES core and a caller-supplied licensed Castlevania (USA) (Rev 1) ROM. |
@@ -335,7 +335,7 @@ WebAssembly core. It runs a game's setup tape followed by seeded chords from
 that game's vocabulary, with occasional Start and Select taps, and writes the
 tape, system RAM after every frame, and system RAM, cartridge RAM and the
 canonical core state at every action boundary. `--play` turns on video and
-audio capture. `demos/twin-dragons/tests/core-oracle.mjs` runs it and
+audio capture. `demos/arcade/tests/core-oracle.mjs` runs it and
 compares the browser core frame by frame. `--tape INPUT_JSON` replaces the
 seeded chords with a recorded input, such as a search's `witness-input.json`,
 played after the genesis prefix the search used. It supports Metroid and
@@ -477,10 +477,10 @@ server refuses any other address, and answers 403 to a request whose `Host` or
 `Origin` names another host: it has no authentication and can serve the ROM
 directory. To watch from another machine, forward the port over SSH, for
 example `ssh -L 8790:127.0.0.1:PORT HOST`, or use the arcade launcher in
-[`demos/twin-dragons`](../../demos/twin-dragons/README.md#native-runs).
+[`demos/arcade`](../../demos/arcade/README.md#native-runs).
 
 Every game has a client definition in
-[`demos/twin-dragons/src/games`](../../demos/twin-dragons/src/games), so the
+[`demos/arcade/src/games`](../../demos/arcade/src/games), so the
 arcade page draws each live view.
 
 Without a connected viewer, workers skip motion trails and detailed observation
@@ -500,7 +500,7 @@ The viewing browser renders the event stream and records the same camera and
 mini-map to 1920×1080 video at display cadence. Encoding runs on the viewing
 machine; the native server needs no display or video encoder. Recording controls,
 file streaming limits and qualification checks are documented in the
-[arcade README](../../demos/twin-dragons/README.md#record-the-search-view).
+[arcade README](../../demos/arcade/README.md#record-the-search-view).
 
 A request with `live` set to a loopback address such as `127.0.0.1:8790` runs
 the arcade game from genesis with its own draw mixture and a `Traced` core, as

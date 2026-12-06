@@ -57,7 +57,7 @@ workload_packages = [
     "workloads/tiny-worlds",
 ]
 composition_apps_tests = [
-    "demos/twin-dragons/rust",
+    "demos/arcade/rust",
     "consonance/nested-driver",
     "consonance/host-code-identity/tests/witness",
     "cli",
