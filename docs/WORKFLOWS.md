@@ -608,8 +608,12 @@ for 30 seconds, which must report `clean` with a decided check over at least
 one operation and a workload driver that is still running.
 
 The OCI workflow's `Disk Fail Once` job runs when a change reaches
-`workloads/faults/`, the supervisor or `consonance/harmony-linux/linux/`, under
-the `harmony_faults` selection kind. It restores the exact x86-64 guest runtime,
+`workloads/faults/`, `workloads/fault-policy/`, the supervisor,
+`consonance/harmony-linux/linux/`, `consonance/process-proto/`,
+`cli/src/adapters/faults/`, or the test image's two copied inputs
+`workloads/harness/image/go-env.sh` and
+`workloads/languages/reviewed/bookworm-x86_64.txt`, under the `harmony_faults`
+selection kind. It restores the exact x86-64 guest runtime,
 builds the paired CLI, pulls the two base images pinned by digest in the test's
 Dockerfile, and runs `workloads/faults/tests/disk-fail-once/run.sh` on the
 hosted runner's KVM. The job fails unless `check.py` prints `PASS`, and it

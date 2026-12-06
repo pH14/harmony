@@ -212,11 +212,13 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
+      - name: Allow unprivileged user namespaces for rootless podman
+        if: steps.scope.outputs.enabled == 'true'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Pull the pinned base images
         if: steps.scope.outputs.enabled == 'true'
         run: |
           set -euo pipefail
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           dockerfile=workloads/faults/tests/disk-fail-once/Dockerfile
           for arg in DEBIAN_IMAGE GO_IMAGE; do
             image=$(sed -n "s/^ARG ${arg}=//p" "$dockerfile")
