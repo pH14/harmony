@@ -83,7 +83,7 @@ RAM at these addresses:
 | `$75` | health, 0 to 3 |
 
 The world x position is `$52 * 256 + $57 + $62`. The decoder is
-`decode_state` in `workloads/nes-games/src/twin_dragons/target.rs`, and the page
+`decode` in `workloads/nes-games/src/twin_dragons/game.rs`, and the page
 calls it through the `twin_dragons_observation` export of the Rust worker. The
 game is complete when the third level is cleared.
 

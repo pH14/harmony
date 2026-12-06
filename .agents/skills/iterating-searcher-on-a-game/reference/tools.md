@@ -77,7 +77,8 @@ game adds them in step 1.
   per place. A stopped run writes no census.
 - Film the witness and the milestone tapes with the game's film tool, and read
   bytes with its probe, both in `workloads/nes/src/bin`. `eval.py film` renders
-  the STB benchmarks only.
+  each recorded run's own input with `nes-film` and lists the cells it could
+  not render.
 - A run keeps inputs only for the witness and the milestone tapes. Filming
   other archive states needs their inputs written out.
 
