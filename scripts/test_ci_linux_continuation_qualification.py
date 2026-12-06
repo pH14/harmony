@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+from contextlib import redirect_stderr
 import copy
 import importlib.util
+import io
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,7 +18,7 @@ OBSERVATION = "X3_RESULT 3cde4754b47ec325 3141592653589793 2384626433832795 4009
 ORACLES = ("a" * 64 + " 10 " + "c" * 64 + " 100\n" + "b" * 64 + " 20 " + "d" * 64 + " 130 10 30 " + "e" * 64 + " 25 " + "f" * 64 + " 145 5 15\n")
 ORACLE_LOG = "\n".join(["X3_READY_STATE=" + "a" * 64, "X3_DONE_STATE=" + "b" * 64,
     "X3_TERMINAL_STATE=" + "e" * 64, "X3_CONTROL_TERMINAL_STATE=" + "e" * 64,
-    "X3_WORK=10:30", "X3_SHUTDOWN_WORK=5:15", "X3_TERMINAL=guest-poweroff-idle",
+    "X3_WORK=10:30", "X3_SHUTDOWN_WORK=5:15", "X3_TERMINAL=guest-poweroff-idle",  # pragma: allowlist secret
     "X3_CONTROL_READY_STATE=" + "a" * 64, "X3_CONTROL_DONE_STATE=" + "b" * 64,
     "X3_CONTROL_READY_HISTORY=10:" + "c" * 64, "X3_CONTROL_DONE_HISTORY=20:" + "d" * 64,
     "X3_CONTROL_TERMINAL_HISTORY=25:" + "f" * 64, "X3_CONTROL_WORK=10:30", "X3_CONTROL_SHUTDOWN_WORK=5:15",
@@ -231,6 +235,30 @@ class ContinuationQualificationTests(unittest.TestCase):
         with patch.object(L, "cell", side_effect=ValueError("invalid registry")), self.assertRaises(ValueError):
             self.compare()
         self.assertEqual(Q.read(self.output)["outcome"], "inconclusive")
+
+    def test_failed_execution_reports_log_tail_and_keeps_log(self):
+        log = self.root / "execution.log"
+        command = [sys.executable, "-c", "import sys; print('\\n'.join(f'line {i}' for i in range(50))); print('raw continuation whole state'); sys.exit(101)"]
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(subprocess.CalledProcessError):
+            L.execute(command, {}, log)
+        self.assertIn("raw continuation whole state", log.read_text())
+        self.assertIn("line 0\n", log.read_text())
+        self.assertIn("raw continuation whole state", stderr.getvalue())
+        self.assertIn("line 49", stderr.getvalue())
+        self.assertNotIn("line 0\n", stderr.getvalue())
+
+    def test_successful_execution_prints_nothing(self):
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            L.execute([sys.executable, "-c", "print('ok')"], {}, self.root / "execution.log")
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual((self.root / "execution.log").read_text(), "ok\n")
+
+    def test_host_summary_names_cpu_model_and_microcode(self):
+        cpuinfo = "vendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 173\nmodel name\t: Intel(R) Xeon(R) 6975P-C\nstepping\t: 1\nmicrocode\t: 0x1000434\n"
+        summary = L.host_summary(cpuinfo)
+        self.assertTrue(summary.startswith("X3 host: GenuineIntel Intel(R) Xeon(R) 6975P-C family 6 model 173 stepping 1 microcode 0x1000434 kernel "))
 
     def test_workflow_uses_one_bundle_for_export_and_import(self):
         import yaml

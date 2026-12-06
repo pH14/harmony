@@ -203,6 +203,23 @@ def checked_receipt(path, artifact, kind):
     return record
 
 
+def host_summary(cpuinfo):
+    first = lambda key: (re.findall(rf"^{key}\s*:\s*(.*)$", cpuinfo, re.MULTILINE) or ["unknown"])[0]
+    return (f"X3 host: {first('vendor_id')} {first('model name')} family {first('cpu family')} "
+            f"model {first('model')} stepping {first('stepping')} microcode {first('microcode')} "
+            f"kernel {platform.release()}")
+
+
+def execute(command, environment, log, tail=40):
+    try:
+        with log.open("w") as stream:
+            subprocess.run(command, env=environment, stdout=stream, stderr=subprocess.STDOUT, timeout=1800, check=True)
+    except subprocess.SubprocessError:
+        lines = log.read_text(errors="replace").splitlines()[-tail:] if log.exists() else []
+        print("\n".join([f"Last {len(lines)} lines of {log}:", *lines]), file=sys.stderr, flush=True)
+        raise
+
+
 def run(directory, output, host_id_file, exported=None):
     artifact = identity(directory)
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -219,10 +236,10 @@ def run(directory, output, host_id_file, exported=None):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("X3_")}
     environment["X3_ARTIFACTS"] = str(directory.resolve())
     environment["X3_IMPORT" if exported else "X3_EXPORT"] = str((exported / "cut" if exported else output / "cut").resolve())
-    with (output / "execution.log").open("w") as log:
-        subprocess.run([str(executable.resolve()), TEST, "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-                       env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=1800, check=True)
     log = output / "execution.log"
+    print(host_summary(cpuinfo), flush=True)
+    execute([str(executable.resolve()), TEST, "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+            environment, log)
     Q.write(output / "receipt.json", {"version": 3, "cell": cell(), "artifact": artifact, "kind": kind,
         "host": {"instance_id": Q.host_instance_id(host_id_file.read_text().strip()), "hostname": platform.node(),
                  "kernel": platform.release(), "vendor": vendors.pop(), "cpuinfo": cpuinfo},

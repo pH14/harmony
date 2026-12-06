@@ -185,6 +185,9 @@ the supported cross-vendor requirement. Missing jobs, malformed receipts,
 changed artifacts, substituted cuts and contradictory observations also
 fail. Bounds that expire mean incomplete qualification, not a guest failure
 classification. Logs already written survive failure and are uploaded.
+Each run prints the host CPU vendor, model, microcode and kernel to the job
+log before execution, because a failed run writes no receipt; a failed
+execution also prints the last 40 lines of its log there.
 
 The registry describes required oracles rather than recording a passing result.
 At source `9673f33363395f0850cd2cb5e704432d33434180`,
