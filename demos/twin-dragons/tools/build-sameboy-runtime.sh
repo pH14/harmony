@@ -28,7 +28,7 @@ rgbds=$build/rgbds-$rgbds_version
 if [ ! -x "$rgbds/bin/rgbasm" ]; then
     rm -rf "$rgbds"
     mkdir -p "$rgbds/bin"
-    curl -sSfL -o "$rgbds/$rgbds_asset" \
+    curl -sSfL --retry 3 --retry-all-errors -o "$rgbds/$rgbds_asset" \
         "https://github.com/gbdev/rgbds/releases/download/$rgbds_version/$rgbds_asset"
     echo "$rgbds_sha256  $rgbds/$rgbds_asset" | sha256sum -c --quiet
     case "$rgbds_asset" in
