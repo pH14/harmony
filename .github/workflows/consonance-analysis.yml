@@ -224,9 +224,14 @@ jobs:
     env:
       SELECTED: ${{ github.event_name == 'schedule' || inputs.shard == 'every' || inputs.shard == format('{0}', matrix.shard) }}
       CARGO_INCREMENTAL: "1"
+      MUTANTS_MEMORY_MAX: 13G
     steps:
       - uses: actions/checkout@v4
         if: env.SELECTED == 'true'
+      - uses: ./.github/actions/mutants-runner
+        if: env.SELECTED == 'true'
+        with:
+          output: ${{ github.workspace }}/mutants
       - name: Install stable toolchain
         if: env.SELECTED == 'true'
         run: |
@@ -236,6 +241,7 @@ jobs:
         if: env.SELECTED == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
           shared-key: consonance-mutants
       - uses: taiki-e/install-action@v2
         if: env.SELECTED == 'true'
@@ -244,7 +250,6 @@ jobs:
       - name: Mutate the Consonance crates
         if: env.SELECTED == 'true'
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/mutants/consonance"
           # shellcheck disable=SC2046
           scripts/run-mutants.sh "$GITHUB_WORKSPACE/mutants/consonance" \
             --profile mutants --no-shuffle --sharding round-robin \
@@ -254,11 +259,15 @@ jobs:
       - name: Mutate the guest SDK
         if: ${{ !cancelled() && env.SELECTED == 'true' }}
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/mutants/sdk"
           scripts/run-mutants.sh "$GITHUB_WORKSPACE/mutants/sdk" \
             --manifest-path consonance/harmony-linux/sdk/Cargo.toml --in-place \
             --profile mutants --no-shuffle --sharding round-robin \
             --shard ${{ matrix.shard }}/16 --minimum-test-timeout=180
+      - name: Report disk and memory
+        if: always() && env.SELECTED == 'true'
+        run: |
+          df -h
+          free -m
       - uses: actions/upload-artifact@v4
         if: always() && env.SELECTED == 'true'
         with:
