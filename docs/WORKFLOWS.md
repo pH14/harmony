@@ -124,8 +124,11 @@ mutation baseline, and adding one is separate work.
 A manual dispatch of `Checks / Consonance / Analysis` or `Checks / Harmony /
 Analysis` runs every scheduled job by default. The `job` input narrows it to
 `miri-whole-crate`, `coverage` or `mutants`; `crate` picks one whole-crate Miri
-target and `shard` picks one mutation shard. Unselected matrix rows skip their
-steps and finish in seconds, so verifying one failing job holds one runner:
+target and `shard` picks one mutation shard. `Mutation Testing — Results` runs
+only when `shard` is `every`, and `record` runs the mutation jobs in record
+mode, described under [Mutation testing](#mutation-testing). Unselected matrix
+rows skip their steps and finish in seconds, so verifying one failing job holds
+one runner:
 
 ```bash
 gh workflow run consonance-analysis.yml --ref <branch> -f job=miri-whole-crate -f crate=vmm-core
@@ -263,10 +266,12 @@ the job, which states why the work cannot fit the bound:
 | `Checks / Consonance / Analysis` | `Miri — <Crate> (Whole Crate)` | 320 | Interpreting a whole unsafe crate under Miri takes hours, so pull requests get the tests the change reaches. |
 | `Checks / Consonance / Analysis` | `Coverage` | 30 | An instrumented build and run of every Consonance crate exceeds the pull request budget. |
 | `Checks / Consonance / Analysis` | `Mutation Testing — Shard <N>/16` | 320 | Mutation testing rebuilds the component once per mutant. |
+| `Checks / Consonance / Analysis` | `Mutation Testing — Results` | 10 | It compares the survivors of every scheduled mutation shard with the committed baseline, so it runs only after those shards. |
 | `Checks / Dissonance / Analysis` | `Coverage` | 30 | An instrumented build and run of the searcher exceeds the pull request budget. |
 | `Checks / Harmony / Analysis` | `Miri — <Crate> (Whole Crate)` | 240 | Interpreting a whole adapter crate under Miri takes hours, so pull requests get the tests the change reaches. |
 | `Checks / Harmony / Analysis` | `Coverage` | 30 | An instrumented build and run of the CLI exceeds the pull request budget. |
 | `Checks / Harmony / Analysis` | `Mutation Testing — Shard <N>/4` | 320 | Mutation testing rebuilds the CLI once per mutant. |
+| `Checks / Harmony / Analysis` | `Mutation Testing — Results` | 10 | It compares the survivors of every scheduled mutation shard with the committed baseline, so it runs only after those shards. |
 | `Checks / Harmony Workloads / OCI` | `Docker` | 90 | Building the pinned Docker workload image and booting it twice under nested KVM exceeds the pull request budget. |
 | `Checks / Harmony Workloads / OCI` | `K3s` | 90 | Building the pinned K3s workload image and bringing a cluster up twice exceeds the pull request budget. |
 
@@ -337,13 +342,80 @@ still fails its job and still uploads the evidence it produced. A required
 hardware test is never downgraded to a successful skip: missing artifacts fail
 the job.
 
+## Mutation testing
+
+The `Mutation Testing — Shard <N>/16` jobs of `Checks / Consonance / Analysis`
+mutate the Consonance crates and the guest SDK, and the `Mutation Testing —
+Shard <N>/4` jobs of `Checks / Harmony / Analysis` mutate the CLI. Each shard
+runs `scripts/run-mutants.sh <family> <output> <cargo-mutants arguments>`,
+which runs cargo-mutants 27.1.0 and then `scripts/mutants_baseline.py`.
+`.cargo/mutants.toml` excludes mutants that are equivalent, or unreachable on
+the Linux runner, and names each exclusion's reason.
+
+A survivor is a mutant cargo-mutants reports as missed or as timed out. Every
+survivor the project already knows about is listed in the baseline for its
+family: `.cargo/mutants-baseline/consonance.tsv`, `sdk.tsv` and `harmony.tsv`.
+The rule is:
+
+- A survivor that is not in the baseline fails its shard and the run. A new
+  timeout is a new survivor.
+- The baseline only shrinks. A change that adds a survivor adds a test that
+  catches it, or an exclusion in `.cargo/mutants.toml` with its reason, never a
+  baseline line.
+- After a test catches a listed mutant, delete its line, or lower its count, in
+  the same change.
+- A run with a lost or incomplete shard fails. A night whose shards did not all
+  finish is not a pass.
+
+Each baseline line is `count<TAB>kind<TAB>file<TAB>function<TAB>mutation`,
+sorted, one key per line. `kind` is `missed` or `timeout`, `function` is the
+enclosing function as cargo-mutants names it (`-` outside a function), and
+`mutation` is the mutant's description without its line and column, so edits
+elsewhere in a file do not change the key. `count` is how many survivors share
+the key, for example the same operator replaced twice in one function. An
+absent file is an empty baseline.
+
+A shard writes `survivors.tsv` and `shard.json` beside its `mutants.out` and
+fails when any key's count exceeds the whole baseline's. A shard whose
+cargo-mutants run did not finish, or whose unmutated tree failed its tests,
+writes neither. `Mutation Testing — Results` needs every shard, runs even when
+one failed, downloads the shard artifacts and merges them per family. It fails
+when a shard is missing or a merged count exceeds the baseline. When every
+shard finished, it lists the baseline entries no shard reproduced as entries
+that can be removed, in the log and the job summary, without failing. It
+uploads the merged survivors in baseline format as the
+`consonance-mutants-baseline` or `harmony-mutants-baseline` artifact.
+
+To regenerate a baseline, dispatch the workflow in record mode, which reports
+new survivors without failing on them and still fails on a lost shard:
+
+```bash
+gh workflow run consonance-analysis.yml --ref <branch> -f job=mutants -f shard=every -f record=true
+```
+
+Download the `consonance-mutants-baseline` artifact from that run (or
+`harmony-mutants-baseline` for `harmony-analysis.yml`) and commit its files
+under `.cargo/mutants-baseline/`. A recorded baseline grows only when a
+reviewer accepts the new survivors it lists.
+
+Each shard runs on a hosted runner with 16 GB of memory. The
+`.github/actions/mutants-runner` action removes preinstalled toolchains the
+shard never uses, has cargo-mutants copy the tree to whichever of `/` and
+`/mnt` has more free space, and appends disk and memory use to
+`mutants/resources.log` every minute; the artifact upload includes it.
+`MUTANTS_MEMORY_MAX` runs cargo-mutants in a systemd scope with that memory
+limit, so a mutant that allocates without bound is killed inside the scope and
+counts as caught instead of taking the runner down with the shard.
+
 ## Caches
 
 GitHub keeps 10 GiB of caches per repository and evicts the least recently used
 entry past that. A pull request cannot read another pull request's caches, so
 every Rust build cache it saved was dead weight for everyone else. Each
 `Swatinem/rust-cache` step saves only on `main` and restores on pull requests
-from the entry `main` saved. The language layer caches save on any ref,
+from the entry `main` saved. The mutation shards also save when they fail,
+because a night in which any shard has a survivor would otherwise never save
+one. The language layer caches save on any ref,
 because a missed layer costs a build of up to sixteen minutes and the entry is
 small.
 
