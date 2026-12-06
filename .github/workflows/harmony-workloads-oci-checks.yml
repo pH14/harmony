@@ -225,7 +225,7 @@ jobs:
             test -n "$image"
             podman pull --platform linux/amd64 "$image"
           done
-      - name: Replay the write, flush and commit failures
+      - name: Replay the write, flush, commit and unwritten extent failures
         if: steps.scope.outputs.enabled == 'true'
         run: |
           set -o pipefail

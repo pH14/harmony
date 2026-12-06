@@ -3,6 +3,7 @@
 pub mod bundle;
 pub mod disk;
 pub mod evidence;
+pub mod kernel_log;
 pub mod memory;
 pub mod page;
 pub mod process;

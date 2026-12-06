@@ -679,18 +679,38 @@ otherwise equal state after a window that failed nothing. They are written
 only when they pass, so a run without them reports nothing under
 `never_satisfied`.
 
+Whether a failed write loses data depends on the state of the filesystem,
+which the search does not see, so the supervisor also reads the guest kernel's
+log while a fail-once table is in place. If the table failed a request and the
+kernel reported in the meantime that it could not convert an unwritten extent
+on that node's disk, it writes
+`disk: a fail-once window left an unwritten extent the filesystem could not convert`.
+This marks a failed write into a preallocated or newly allocated block that
+ext4 had not yet marked written. The block stays unwritten, so a later power
+loss turns it into zeros even when the node synced data after it, while most
+failed writes land on blocks already written and leave no such state. The
+record has its own id, so such states get their own place in `sometimes.set`
+and one more step in `sometimes.count`. It names only the node. It depends on
+the filesystem reporting the loss: ext4 with delayed allocation or
+preallocated extents logs it, and a filesystem that loses a write without
+saying so leaves it silent
+([supervisor README](../../consonance/harmony-linux/supervisor/README.md#disk-faults)).
+
 [`tests/disk-fail-once`](tests/disk-fail-once) runs the fault with one node, a
-16 MiB disk and no database. Its node program writes pattern A to a page of a
-file on the disk and calls `fsync`, waits for a hook, writes pattern B over
-the page and syncs it, reads the page, and calls `fdatasync`. After a restart
-it reads the page. It reports each result as an SDK `Sometimes` message and
-opens the file without access-time updates, so that its reads start no
-journal handle. Hook 1 has it sync B with `fdatasync`, which needs no journal
-commit for an overwrite, and hook 2 with `fsync`, which also commits the
-inode's new modification time. `write.json` fails the first plain write in
-the window and `flush.json` the first flush, both after hook 1, and
+16 MiB disk and no database. Its node program writes pattern A to the first
+page of a file on the disk, preallocates the second page with `fallocate` and
+calls `fsync`, waits for a hook, writes pattern B over one of the two pages and
+syncs it, reads that page, and calls `fdatasync`. After a restart it reads the
+page again. It reports each result as an SDK `Sometimes` message and opens the
+file without access-time updates, so that its reads start no journal handle.
+Hook 1 has it sync B into the first page with `fdatasync`, which needs no
+journal commit for an overwrite, hook 2 with `fsync`, which also commits the
+inode's new modification time, and hook 3 has it write B into the preallocated
+page and sync it with `fdatasync`. `write.json` fails the first plain write in
+the window and `flush.json` the first flush, both after hook 1,
 `commit.json` fails the first flush after hook 2, which is the jbd2 commit
-block. Each ends with a `PowerLoss` of the node that keeps no unflushed write.
+block, and `unwritten.json` fails the first plain write after hook 3. Each
+ends with a `PowerLoss` of the node that keeps no unflushed write.
 With the write class, the first sync fails with `EIO`, the read returns
 pattern B from the page cache, `fdatasync` succeeds, and after the power loss
 the disk holds pattern A. With the flush class, the write of B reaches the
@@ -702,8 +722,13 @@ waits on no new transaction and succeeds, and the filesystem stays writable,
 because ext4 sees the abort only at its next journal handle. The timestamp
 update the supervisor makes on the disk's root at the close starts that
 handle, the filesystem goes read-only, and the supervisor restarts the node on
-the remounted disk. Each input also expects the supervisor's Sometimes
-record for the class it failed.
+the remounted disk. With the preallocated page, the failed write leaves its
+extent unwritten and ext4 logs that it could not convert it, so the sync fails
+with `EIO`, the read returns pattern B from the page cache, `fdatasync`
+succeeds, and after the power loss the read finds zeros. Each input also
+expects the supervisor's Sometimes record for the class it failed, and
+`unwritten.json` also expects the unwritten extent record, which the other
+three must not write.
 
 `run.sh HARMONY KERNEL INITRAMFS OUT` builds the image with podman from local
 base images for the host's architecture. On arm64 it first builds the shared
