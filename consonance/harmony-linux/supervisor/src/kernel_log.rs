@@ -4,6 +4,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 
 pub const KERNEL_LOG_PATH: &str = "/dev/kmsg";
 const RECORD_BYTES: usize = 8192;
+const KERNEL_FACILITY_LIMIT: u32 = 8;
 const DRAIN_RECORDS: usize = 4096;
 const UNWRITTEN_EXTENT: &str = "failed to convert unwritten extents to written extents";
 const LOST_PAGE_WRITES: [&str; 2] = [", lost async page write", ", lost sync page write"];
@@ -111,6 +112,14 @@ impl Losses {
 #[must_use]
 pub fn record_text(record: &[u8]) -> Option<&str> {
     let start = record.iter().position(|&byte| byte == b';')? + 1;
+    let prefix_end = record.iter().position(|&byte| byte == b',')?;
+    let prefix: u32 = std::str::from_utf8(&record[..prefix_end])
+        .ok()?
+        .parse()
+        .ok()?;
+    if prefix >= KERNEL_FACILITY_LIMIT {
+        return None;
+    }
     let text = &record[start..];
     let end = text
         .iter()
@@ -314,6 +323,18 @@ mod tests {
             Some(ABORT)
         );
         assert_eq!(record_text(b"6,1,2,-;"), Some(""));
+        assert_eq!(
+            record_text(format!("7,1,2,-;{UNWRITTEN}\n").as_bytes()),
+            Some(UNWRITTEN)
+        );
+        for forged in ["8", "12", "14", "4294967295", "4294967296", "", "-1", "x"] {
+            assert_eq!(
+                record_text(format!("{forged},1,2,-;{UNWRITTEN}\n").as_bytes()),
+                None,
+                "{forged:?}"
+            );
+        }
+        assert_eq!(record_text(format!(";{UNWRITTEN}\n").as_bytes()), None);
         assert_eq!(record_text(b"no header at all\n"), None);
         assert_eq!(record_text(b""), None);
         assert_eq!(record_text(b"6,1,2,-;\xff\xfe\n"), None);

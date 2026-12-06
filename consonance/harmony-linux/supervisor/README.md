@@ -675,6 +675,8 @@ its node. A power loss, corruption or remount ends the watch before it cuts the
 disk, so the errors from the cut itself never count. Each read takes at most
 4096 records and then skips to the end of the log, and a read that finds older
 records overwritten continues at the oldest record the kernel still holds. A
+record counts only when its header carries the kernel facility, a prefix value
+below 8, so a line a guest process writes to `/dev/kmsg` never counts. A
 message counts by its fixed text and its device name alone:
 
 - `EXT4-fs (dm-N): failed to convert unwritten extents to written extents`,
@@ -695,11 +697,13 @@ The supervisor writes each class at most once per report, in the step where it
 logs the report, and only when the report names a failed request; the logged
 report names the classes it saw. The details give only the node, so per-run
 values such as inode and block numbers never reach the record. ext4 lets
-through ten messages per filesystem in five seconds and the buffer cache ten of
-each of its messages in five seconds, and a message they suppress does not
-count. ext4 converts unwritten extents on a kernel work queue after the write
-completes, so a failure just before the table leaves can log its message after
-the last read, and then it does not count. The messages are specific to the
+through ten messages per filesystem in five seconds, and the buffer cache ten
+buffer error messages of any kind in five seconds, read errors included, and a
+message they suppress does not count. ext4 converts unwritten extents on a
+kernel work queue after the write completes, so a failure just before a table
+leaves can log its message after that table's last read. That message does not
+count for its own window, and when the node's next fail-once window is open by
+then, it counts for that window. The messages are specific to the
 filesystem: the first needs ext4 with delayed allocation or preallocated
 extents, and a filesystem that loses such a write without saying so leaves
 these assertions silent.
