@@ -2,3 +2,4 @@ node n1 /opt/harmony/disk-fail-once node
 disk n1 /tmp/f 16M
 hook 1 /opt/harmony/disk-fail-once arm
 hook 2 /opt/harmony/disk-fail-once arm-fsync
+hook 3 /opt/harmony/disk-fail-once arm-unwritten

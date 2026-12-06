@@ -4,6 +4,8 @@ use std::io;
 
 use process_proto::DiskFailure;
 
+use crate::kernel_log::Losses;
+
 pub const SECTOR_BYTES: usize = 512;
 pub const MIN_DISK_BYTES: u64 = 16 << 20;
 pub const MAX_DISK_BYTES: u64 = RAM_DEVICE_BYTES;
@@ -148,6 +150,7 @@ pub struct FailOnceReport {
     pub failure: DiskFailure,
     pub status: FailOnceStatus,
     pub unmounted: bool,
+    pub losses: Losses,
 }
 
 impl FailOnceReport {
@@ -158,11 +161,16 @@ impl FailOnceReport {
 
     #[must_use]
     pub fn describe(&self) -> String {
-        format!(
+        let mut text = format!(
             "node {} fail-once disk {}",
             self.node,
             self.status.describe(self.failure)
-        )
+        );
+        for loss in self.losses.iter() {
+            text.push_str("; ");
+            text.push_str(loss.describe());
+        }
+        text
     }
 }
 
@@ -1444,11 +1452,12 @@ mod tests {
     #[test]
     fn a_fail_once_report_names_its_node_and_whether_a_request_failed() {
         let failure = DiskFailure::from_choice(0);
-        let fired = FailOnceReport {
+        let mut fired = FailOnceReport {
             node: 2,
             failure,
             status: FailOnceStatus::parse("12 3 5 WRITE 2048 8").unwrap(),
             unmounted: false,
+            losses: Losses::default(),
         };
         assert!(fired.failed());
         assert!(
@@ -1456,11 +1465,21 @@ mod tests {
                 .describe()
                 .starts_with("node 2 fail-once disk failed request 5, the 1st plain write")
         );
+        assert!(fired.describe().ends_with("3 of them plain writes"));
+        fired.losses = Losses::of(&[
+            crate::kernel_log::DataLoss::JournalAbort,
+            crate::kernel_log::DataLoss::UnwrittenExtent,
+        ]);
+        assert!(fired.describe().ends_with(
+            "3 of them plain writes; the guest kernel could not convert an unwritten extent; \
+             the guest kernel aborted the journal"
+        ));
         let quiet = FailOnceReport {
             node: 0,
             failure,
             status: FailOnceStatus::parse("4 1 0").unwrap(),
             unmounted: false,
+            losses: Losses::default(),
         };
         assert!(!quiet.failed());
         assert!(
