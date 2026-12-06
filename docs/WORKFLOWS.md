@@ -229,7 +229,7 @@ Every job declares a trigger class.
   `PostgreSQL CLI Package` and `Language CLI Tools` build the paired native
   frontend and static Consonance host once for their consumers, and
   `Language Image — <Language>` builds each language workload image. Their
-  consumers keep the 15-minute budget. `Twin Dragons Build` builds the browser
+  consumers keep the 15-minute budget. `Arcade Build` builds the browser
   runtime, static site and adapter checks for the browser jobs and is capped
   at 30 minutes. The separate `C Investigation` job has
   a 35-minute exception for its bounded branch and search continuation under
@@ -800,15 +800,14 @@ and SDK archives carry SHA-256 sidecars. `harmony check` and `harmony prepare`
 fetch assets for the CLI version and host architecture into the user data
 cache; development builds can supply explicit runtime paths and `HARMONY_SDK_DIR`.
 
-The Twin Dragons browser lane (`Checks / Dissonance Workloads / Twin Dragons
-Browser`) owns the standalone `demos/twin-dragons/rust` adapter. It builds
-QuickNES into WebAssembly, fetches the pinned silent-effects Twin Dragons ROM
-through `workloads/nes/scripts/build-twin-dragons-rom.sh`, runs adapter
-checks, and uploads the static `twin-dragons-browser-dist` with corresponding
+The arcade browser lane (`Checks / Dissonance Workloads / Arcade Browser`)
+owns the standalone `demos/arcade/rust` adapter. It builds QuickNES into
+WebAssembly, fetches the pinned silent-effects Twin Dragons ROM through
+`workloads/nes/scripts/build-twin-dragons-rom.sh`, runs adapter checks, and uploads the static `arcade-browser-dist` with corresponding
 sources. Its two browser jobs reuse that build: `games` runs the per-game
 search and replay suites and `interface` runs the tour and interaction suites,
 so each stays within the 15-minute pull-request limit. Both verify exact
-selected-history replays and upload `twin-dragons-browser-evidence-<suite>`
+selected-history replays and upload `arcade-browser-evidence-<suite>`
 screenshots. The bounded browser check asserts
 liveness, authentic starts in all 3 levels, exact replay and rooted
 branching, and desktop/phone interactions rather than a specific seed’s game

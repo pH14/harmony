@@ -58,7 +58,7 @@ SMALL_WORDS = (
 VARIANT_SEPARATOR = " — "
 PR_BOUNDED_MINUTES = 15
 PR_ARTIFACT_BUILD_BUDGETS = {
-    (f"{WORKFLOW_DIR}/twin-dragons-browser.yml", "Twin Dragons Build"): 30,
+    (f"{WORKFLOW_DIR}/arcade-browser.yml", "Arcade Build"): 30,
     (f"{WORKFLOW_DIR}/consonance-uml.yml", "UML Artifacts — <Architecture>"): 45,
     (f"{WORKFLOW_DIR}/consonance-checks.yml", "Exact Runtime Artifacts"): 45,
     (f"{WORKFLOW_DIR}/harmony-workloads-oci-checks.yml", "Exact Runtime Artifacts"): 45,
@@ -165,7 +165,7 @@ MIRI_FLAGS_DEFAULT = "-Zmiri-permissive-provenance"
 # Every manifest that owns formatting, lints and tests. A workspace root covers
 # its members; the rest are standalone packages outside any workspace.
 CARGO_MANIFESTS = (
-    "demos/twin-dragons/rust/Cargo.toml",
+    "demos/arcade/rust/Cargo.toml",
     "Cargo.toml",
     "consonance/harmony-linux/sdk/Cargo.toml",
     "consonance/harmony-linux/supervisor/Cargo.toml",
@@ -187,7 +187,7 @@ CARGO_MANIFESTS = (
 # out-of-workspace guest manifests are checked against the root allow-list for
 # licenses alone, because their dependency sets are audited upstream.
 DENY_COMMANDS = (
-    "--manifest-path demos/twin-dragons/rust/Cargo.toml check --config deny.toml",
+    "--manifest-path demos/arcade/rust/Cargo.toml check --config deny.toml",
     "--manifest-path Cargo.toml check",
     "--manifest-path dissonance/Cargo.toml check",
     "--manifest-path workloads/nes/Cargo.toml check --config deny.toml",
@@ -849,19 +849,19 @@ REPOSITORY_MAINTENANCE = Workflow(
     ),
 )
 
-TWIN_DRAGONS_BROWSER_CHECKS = Workflow(
-    path=f"{WORKFLOW_DIR}/twin-dragons-browser.yml",
-    name="Checks / Dissonance Workloads / Twin Dragons Browser",
+ARCADE_BROWSER_CHECKS = Workflow(
+    path=f"{WORKFLOW_DIR}/arcade-browser.yml",
+    name="Checks / Dissonance Workloads / Arcade Browser",
     owner="Dissonance Workloads",
     triggers=("pull_request", "push", "workflow_dispatch"),
     jobs=(
-        Job("Twin Dragons Build", "pr", 30, crates=("twin-dragons-browser",)),
-        Job("Twin Dragons Browser — <Suite>", "pr", 15),
+        Job("Arcade Build", "pr", 30, crates=("arcade-browser",)),
+        Job("Arcade Browser — <Suite>", "pr", 15),
     ),
 )
 
 WORKFLOWS = (
-    TWIN_DRAGONS_BROWSER_CHECKS,
+    ARCADE_BROWSER_CHECKS,
     REPOSITORY_CHECKS,
     HARMONY_HOST_COMPATIBILITY,
     CONSONANCE_CHECKS,
