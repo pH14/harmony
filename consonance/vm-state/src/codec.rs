@@ -37,6 +37,10 @@ const TAG_XSAVE_RESTORE_BV: u16 = 15;
 
 const TAG_NESTED_STATE: u16 = 16;
 
+const TAG_HOST_CPU_VENDOR: u16 = 17;
+
+const HOST_CPU_VENDOR_LEN: usize = 12;
+
 const HEADER_LEN: usize = 10;
 
 const MP_STATE_RUNNABLE: u8 = 0;
@@ -49,7 +53,8 @@ impl VmState {
         let section_count = SECTION_COUNT
             + u16::from(!self.engine_state.is_empty())
             + u16::from(self.xsave_restore_bv.is_some())
-            + u16::from(self.nested_state.is_some());
+            + u16::from(self.nested_state.is_some())
+            + u16::from(self.host_cpu_vendor.is_some());
         if let Some(bytes) = &self.nested_state {
             validate_nested_shape(bytes)?;
         }
@@ -75,7 +80,8 @@ impl VmState {
                 self.xsave_restore_bv
                     .map(|_| size_of::<XsaveRestoreBvWire>()),
             )
-            .chain(self.nested_state.as_ref().map(Vec::len)),
+            .chain(self.nested_state.as_ref().map(Vec::len))
+            .chain(self.host_cpu_vendor.map(|_| HOST_CPU_VENDOR_LEN)),
         )?);
         out.extend_from_slice(
             HeaderWire {
@@ -122,6 +128,9 @@ impl VmState {
         if let Some(bytes) = &self.nested_state {
             put_section(&mut out, TAG_NESTED_STATE, bytes)?;
         }
+        if let Some(vendor) = &self.host_cpu_vendor {
+            put_section(&mut out, TAG_HOST_CPU_VENDOR, vendor)?;
+        }
         Ok(out)
     }
 
@@ -162,6 +171,7 @@ impl VmState {
         let mut engine_state = None;
         let mut xsave_restore_bv = None;
         let mut nested_state = None;
+        let mut host_cpu_vendor = None;
 
         for _ in 0..section_count {
             let tag = r.u16()?;
@@ -215,6 +225,12 @@ impl VmState {
                     validate_nested_shape(payload)?;
                     nested_state = Some(payload.to_vec());
                 }
+                TAG_HOST_CPU_VENDOR => {
+                    host_cpu_vendor = Some(
+                        <[u8; HOST_CPU_VENDOR_LEN]>::try_from(payload)
+                            .map_err(|_| VmStateError::InvalidField)?,
+                    );
+                }
                 other => return Err(VmStateError::UnknownTag(other)),
             }
         }
@@ -234,6 +250,7 @@ impl VmState {
             xsave: xsave.ok_or(VmStateError::MissingSection(TAG_XSAVE))?,
             xsave_restore_bv,
             nested_state,
+            host_cpu_vendor,
             vtime: vtime.ok_or(VmStateError::MissingSection(TAG_VTIME))?,
             timers: timers.ok_or(VmStateError::MissingSection(TAG_TIMERS))?,
             hypercall: hypercall.ok_or(VmStateError::MissingSection(TAG_HYPERCALL))?,

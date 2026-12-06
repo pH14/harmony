@@ -5,7 +5,8 @@ impl VmState {
         let section_count = SECTION_COUNT
             + u16::from(!self.engine_state.is_empty())
             + u16::from(self.xsave_restore_bv.is_some())
-            + u16::from(self.nested_state.is_some());
+            + u16::from(self.nested_state.is_some())
+            + u16::from(self.host_cpu_vendor.is_some());
         if let Some(bytes) = &self.nested_state {
             validate_nested_shape(bytes)?;
         }
@@ -53,6 +54,9 @@ impl VmState {
         }
         if let Some(bytes) = &self.nested_state {
             put_section(&mut out, TAG_NESTED_STATE, bytes)?;
+        }
+        if let Some(vendor) = &self.host_cpu_vendor {
+            put_section(&mut out, TAG_HOST_CPU_VENDOR, vendor)?;
         }
 
         Ok(out)

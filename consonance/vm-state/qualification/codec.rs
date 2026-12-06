@@ -41,6 +41,7 @@ fn run_case(size: usize, populated: bool, check: bool) {
         nested[..4].fill(0);
         nested[4..8].copy_from_slice(&4224_u32.to_le_bytes());
         x86.nested_state = Some(nested);
+        x86.host_cpu_vendor = Some(*b"GenuineIntel");
         x86.hypercall = vec![5; 64];
         arm64.hypercall = vec![5; 64];
         x86.engine_state = vec![1, 2, 3];

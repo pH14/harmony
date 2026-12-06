@@ -10,6 +10,7 @@ const HEADER_LEN: usize = 10;
 const ENGINE_STATE_TAG: u16 = 14;
 const XSAVE_RESTORE_BV_TAG: u16 = 15;
 const NESTED_STATE_TAG: u16 = 16;
+const HOST_CPU_VENDOR_TAG: u16 = 17;
 
 fn split(blob: &[u8]) -> (u16, Vec<(u16, Vec<u8>)>) {
     let count = u16::from_le_bytes([blob[8], blob[9]]);
@@ -96,6 +97,7 @@ fn current_optional_sections_round_trip() {
     ] {
         let mut state = fully_populated();
         state.nested_state = None;
+        state.host_cpu_vendor = None;
         state.engine_state = engine_state;
         state.xsave_restore_bv = restore_bv;
         let blob = state.encode().unwrap();
@@ -110,6 +112,7 @@ fn current_engine_state_section_is_nonempty_and_optional() {
     let mut state = fully_populated();
     state.engine_state = vec![1, 2, 3];
     state.nested_state = None;
+    state.host_cpu_vendor = None;
     let good = state.encode().unwrap();
     let (count, sections) = split(&good);
     assert_eq!(count, 14);
@@ -147,6 +150,7 @@ fn current_engine_state_section_is_nonempty_and_optional() {
 fn current_restore_bits_section_is_optional_and_exact() {
     let mut state = VmState::decode(&valid()).unwrap();
     state.nested_state = None;
+    state.host_cpu_vendor = None;
     let good = state.encode().unwrap();
     let (count, sections) = split(&good);
     assert_eq!(count, 15);
@@ -190,7 +194,9 @@ fn current_restore_bits_section_is_optional_and_exact() {
 
 #[test]
 fn current_nested_section_is_optional_ordered_unique_and_length_checked() {
-    let good = valid();
+    let mut state = VmState::decode(&valid()).unwrap();
+    state.host_cpu_vendor = None;
+    let good = state.encode().unwrap();
     let (count, sections) = split(&good);
     assert_eq!(count, 16);
     assert_eq!(sections.last().unwrap().0, NESTED_STATE_TAG);
@@ -225,6 +231,61 @@ fn current_nested_section_is_optional_ordered_unique_and_length_checked() {
             Err(VmStateError::InvalidField)
         );
     }
+}
+
+#[test]
+fn current_host_cpu_vendor_section_is_optional_ordered_unique_and_exact() {
+    let good = valid();
+    let (count, sections) = split(&good);
+    assert_eq!(count, 17);
+    assert_eq!(
+        sections.last(),
+        Some(&(HOST_CPU_VENDOR_TAG, b"AuthenticAMD".to_vec()))
+    );
+    assert_eq!(
+        VmState::decode(&good).unwrap().host_cpu_vendor,
+        Some(*b"AuthenticAMD")
+    );
+
+    let mut missing = sections.clone();
+    missing.pop();
+    let decoded = VmState::decode(&pack(count - 1, &missing)).unwrap();
+    assert_eq!(decoded.host_cpu_vendor, None);
+    assert_eq!(decoded.nested_state.as_ref().map(Vec::len), Some(8320));
+
+    let mut duplicate = sections.clone();
+    duplicate.push(sections.last().unwrap().clone());
+    assert_eq!(
+        VmState::decode(&pack(count + 1, &duplicate)),
+        Err(VmStateError::DuplicateTag(HOST_CPU_VENDOR_TAG))
+    );
+
+    let mut out_of_order = sections.clone();
+    let last = out_of_order.len() - 1;
+    out_of_order.swap(last - 1, last);
+    assert_eq!(
+        VmState::decode(&pack(count, &out_of_order)),
+        Err(VmStateError::SectionOrder(NESTED_STATE_TAG))
+    );
+
+    for size in [0, 11, 13] {
+        let mut malformed = sections.clone();
+        malformed.last_mut().unwrap().1.resize(size, b'X');
+        assert_eq!(
+            VmState::decode(&pack(count, &malformed)),
+            Err(VmStateError::InvalidField),
+            "tag 17 length {size} must be rejected"
+        );
+    }
+
+    let mut other = sections;
+    other.last_mut().unwrap().1 = b"HygonGenuine".to_vec();
+    assert_eq!(
+        VmState::decode(&pack(count, &other))
+            .unwrap()
+            .host_cpu_vendor,
+        Some(*b"HygonGenuine")
+    );
 }
 
 #[test]

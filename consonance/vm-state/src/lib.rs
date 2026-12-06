@@ -19,7 +19,7 @@ pub use types::{
 
 pub const VM_STATE_MAGIC: u32 = 0x3153_4D56;
 
-pub const VM_STATE_VERSION: u16 = 8;
+pub const VM_STATE_VERSION: u16 = 9;
 
 pub const ARM64_VM_STATE_VERSION: u16 = 11;
 
@@ -39,6 +39,7 @@ pub struct VmState {
     pub xsave: XsaveImage,
     pub xsave_restore_bv: Option<u64>,
     pub nested_state: Option<Vec<u8>>,
+    pub host_cpu_vendor: Option<[u8; 12]>,
     pub vtime: VtimeState,
     pub timers: TimerQueueState,
     pub hypercall: Vec<u8>,
