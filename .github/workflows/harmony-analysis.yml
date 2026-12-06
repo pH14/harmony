@@ -28,6 +28,10 @@ on:
         type: choice
         options: [every, "0", "1", "2", "3"]
         default: every
+      record:
+        description: Record mutation survivors as a new baseline instead of failing on them
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -166,6 +170,7 @@ jobs:
       SELECTED: ${{ github.event_name == 'schedule' || inputs.shard == 'every' || inputs.shard == format('{0}', matrix.shard) }}
       CARGO_INCREMENTAL: "1"
       MUTANTS_MEMORY_MAX: 13G
+      MUTANTS_RECORD: ${{ inputs.record && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         if: env.SELECTED == 'true'
@@ -192,7 +197,7 @@ jobs:
         if: env.SELECTED == 'true'
         run: |
           # shellcheck disable=SC2046
-          scripts/run-mutants.sh "$GITHUB_WORKSPACE/mutants/cli" \
+          scripts/run-mutants.sh harmony "$GITHUB_WORKSPACE/mutants/cli" \
             --profile mutants --no-shuffle --sharding round-robin \
             --shard ${{ matrix.shard }}/4 --minimum-test-timeout=180 \
             $(python3 scripts/ci_contract.py package-flags Harmony) \
@@ -207,4 +212,33 @@ jobs:
         with:
           name: harmony-mutants-${{ matrix.shard }}
           path: ${{ github.workspace }}/mutants
+          if-no-files-found: warn
+
+  mutants-results:
+    name: Mutation Testing — Results
+    needs: mutants
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.job == 'all' || inputs.job == 'mutants') && inputs.shard == 'every'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MUTANTS_RECORD: ${{ inputs.record && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: harmony-mutants-*
+          path: mutants
+      - name: Compare every shard with the baseline
+        run: |
+          set -uo pipefail
+          record=()
+          if [[ ${MUTANTS_RECORD} == 1 ]]; then record=(--record); fi
+          python3 scripts/mutants_baseline.py aggregate --family harmony --shards 4 \
+            --shard-glob "mutants/harmony-mutants-*/cli/shard.json" \
+            --write recorded/harmony.tsv ${record[@]+"${record[@]}"}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harmony-mutants-baseline
+          path: recorded
           if-no-files-found: warn
