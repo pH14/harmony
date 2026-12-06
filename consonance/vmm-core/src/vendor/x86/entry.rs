@@ -125,6 +125,7 @@ pub fn long_mode_entry(
         xsave_restore_bv: None,
         nested_state: None,
         host_core_class: None,
+        host_cpu_vendor: None,
     }
 }
 

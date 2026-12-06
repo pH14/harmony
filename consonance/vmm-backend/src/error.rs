@@ -60,6 +60,12 @@ pub enum BackendError {
         current: Option<crate::HostCoreClass>,
     },
 
+    #[error("snapshot host CPU vendor {saved:?} differs from this backend's {current:?}")]
+    HostCpuVendorMismatch {
+        saved: Option<crate::HostCpuVendor>,
+        current: Option<crate::HostCpuVendor>,
+    },
+
     #[error(
         "ID register {encoding:#06x} requests {requested:#018x}, above the host's {host:#018x}"
     )]

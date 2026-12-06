@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 
-use crate::HostCoreClass;
 use crate::arch::x86::{
     CpuidModel, Injection, MsrFilter, VcpuState, X86, X86Completion, X86Exit, X86Policy,
 };
@@ -10,6 +9,7 @@ use crate::backend::Backend;
 use crate::error::{BackendError, Result};
 use crate::exit::{Capabilities, CommonExit, Exit, ExitCounts};
 use crate::types::Gpa;
+use crate::{HostCoreClass, HostCpuVendor};
 
 pub type MockCaps = Capabilities<crate::arch::x86::X86Caps>;
 
@@ -72,6 +72,7 @@ pub struct MockBackend {
     physical_telemetry: crate::PhysicalTelemetry,
     state: VcpuState,
     host_core_class: Option<HostCoreClass>,
+    host_cpu_vendor: Option<HostCpuVendor>,
     regions: Vec<(Gpa, usize)>,
     injected: Vec<Injection>,
     pending_irq: Option<u8>,
@@ -105,6 +106,7 @@ impl MockBackend {
             physical_telemetry: crate::PhysicalTelemetry::default(),
             state: VcpuState::default(),
             host_core_class: None,
+            host_cpu_vendor: None,
             regions: Vec::new(),
             injected: Vec::new(),
             pending_irq: None,
@@ -127,6 +129,11 @@ impl MockBackend {
 
     pub fn with_host_core_class(mut self, class: HostCoreClass) -> Self {
         self.host_core_class = Some(class);
+        self
+    }
+
+    pub fn with_host_cpu_vendor(mut self, vendor: HostCpuVendor) -> Self {
+        self.host_cpu_vendor = Some(vendor);
         self
     }
 
@@ -406,12 +413,19 @@ impl Backend for MockBackend {
     fn save(&mut self) -> Result<VcpuState> {
         let mut state = self.state.clone();
         state.host_core_class = self.host_core_class;
+        state.host_cpu_vendor = self.host_cpu_vendor;
         Ok(state)
     }
 
     fn restore(&mut self, state: &VcpuState) -> Result<()> {
         if self.pending != Pending::None || self.completion_staged {
             return Err(BackendError::PendingCompletion);
+        }
+        if state.host_cpu_vendor != self.host_cpu_vendor {
+            return Err(BackendError::HostCpuVendorMismatch {
+                saved: state.host_cpu_vendor,
+                current: self.host_cpu_vendor,
+            });
         }
         if state.host_core_class != self.host_core_class {
             return Err(BackendError::HostCoreClassMismatch {
@@ -448,12 +462,55 @@ impl Backend for MockBackend {
     fn host_core_class(&self) -> Option<HostCoreClass> {
         self.host_core_class
     }
+
+    fn host_cpu_vendor(&self) -> Option<HostCpuVendor> {
+        self.host_cpu_vendor
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Completion, MockBackend, Pending};
     use crate::backend::Backend;
+    use crate::{BackendError, HostCpuVendor};
+
+    #[test]
+    fn restore_refuses_a_different_cpu_vendor_and_keeps_the_target_usable() {
+        let mut source = MockBackend::new().with_host_cpu_vendor(HostCpuVendor::Intel);
+        source.state.regs.rax = 0x1234;
+        let saved = source.save().unwrap();
+        assert_eq!(saved.host_cpu_vendor, Some(HostCpuVendor::Intel));
+
+        let mut same = MockBackend::new().with_host_cpu_vendor(HostCpuVendor::Intel);
+        same.restore(&saved).unwrap();
+        assert_eq!(same.save().unwrap(), saved);
+
+        let mut target = MockBackend::new().with_host_cpu_vendor(HostCpuVendor::Amd);
+        target.state.regs.rax = 0x5678;
+        target.pending_irq = Some(0x20);
+        let before = target.save().unwrap();
+        assert!(matches!(
+            target.restore(&saved),
+            Err(BackendError::HostCpuVendorMismatch {
+                saved: Some(HostCpuVendor::Intel),
+                current: Some(HostCpuVendor::Amd),
+            })
+        ));
+        assert_eq!(target.save().unwrap(), before);
+        assert_eq!(target.pending_irq, Some(0x20));
+        target.restore(&before).unwrap();
+        assert_eq!(target.save().unwrap(), before);
+
+        let mut unrecorded = saved.clone();
+        unrecorded.host_cpu_vendor = None;
+        assert!(matches!(
+            target.restore(&unrecorded),
+            Err(BackendError::HostCpuVendorMismatch {
+                saved: None,
+                current: Some(HostCpuVendor::Amd),
+            })
+        ));
+    }
 
     #[test]
     fn retirement_consumes_a_staged_completion_marker() {

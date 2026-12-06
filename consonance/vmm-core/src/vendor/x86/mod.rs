@@ -172,6 +172,7 @@ impl Vendor for X86 {
             projected.xsave_restore_bv = restore_bv;
         }
         projected.host_core_class = None;
+        projected.host_cpu_vendor = None;
         Ok(projected)
     }
 

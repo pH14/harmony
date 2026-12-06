@@ -11,7 +11,6 @@ use kvm_bindings::{
 };
 use kvm_ioctls::{Cap, Kvm, VcpuFd, VmFd};
 
-use crate::HostCoreClass;
 use crate::arch::x86::Injection;
 use crate::arch::x86::VcpuState;
 #[cfg(test)]
@@ -29,6 +28,7 @@ use crate::exit::{Capabilities, Exit, ExitCounts};
 use crate::kvm::*;
 use crate::region::{MemRegions, split_around_hole};
 use crate::types::Gpa;
+use crate::{HostCoreClass, HostCpuVendor};
 
 const KVM_MSR_FILTER_READ: u32 = 1 << 0;
 const KVM_MSR_FILTER_WRITE: u32 = 1 << 1;
@@ -64,6 +64,7 @@ pub struct KvmBackend {
     emulated_cpuid: CpuidModel,
     guest_cpuid: CpuidModel,
     event_valid_flags: u32,
+    host_cpu_vendor: HostCpuVendor,
     host_amd_compatible: bool,
     guest_run_attempted: bool,
     sysenter_32bit: bool,
@@ -123,8 +124,9 @@ impl KvmBackend {
             .ok_or(BackendError::Internal(
                 "KVM supported CPUID omitted the host vendor",
             ))?;
-        let host_amd_compatible =
-            amd_compatible_vendor(host_vendor.ebx, host_vendor.edx, host_vendor.ecx);
+        let host_cpu_vendor =
+            HostCpuVendor::from_cpuid(host_vendor.ebx, host_vendor.edx, host_vendor.ecx);
+        let host_amd_compatible = amd_compatible_vendor(host_cpu_vendor);
         let sysenter_virtual_bits = kvm_sysenter_virtual_bits(supported.as_slice());
         let supported_xsave_bv = supported
             .as_slice()
@@ -155,6 +157,7 @@ impl KvmBackend {
             emulated_cpuid: cpuid_model(emulated.as_slice()),
             guest_cpuid: CpuidModel::default(),
             event_valid_flags,
+            host_cpu_vendor,
             host_amd_compatible,
             guest_run_attempted: false,
             sysenter_32bit: host_amd_compatible,
@@ -318,6 +321,17 @@ impl KvmBackend {
             rustix::thread::sched_getcpu,
             crate::kvm_affinity::ensure_host_affinity,
         )
+    }
+
+    fn validate_host_cpu_vendor(&self, state: &VcpuState) -> Result<()> {
+        let current = Some(self.host_cpu_vendor);
+        if state.host_cpu_vendor != current {
+            return Err(BackendError::HostCpuVendorMismatch {
+                saved: state.host_cpu_vendor,
+                current,
+            });
+        }
+        Ok(())
     }
 
     fn validate_host_core_class(&self, state: &VcpuState) -> Result<()> {
@@ -1211,6 +1225,7 @@ impl Backend for KvmBackend {
             xsave,
             xsave_restore_bv,
             host_core_class: self.host_affinity.class(),
+            host_cpu_vendor: Some(self.host_cpu_vendor),
             nested_state: match self.nested_state_config {
                 Some((format, size)) => {
                     // SAFETY: this owned stopped vCPU receives a capability-sized initialized buffer; the adapter bounds the returned size before retaining its bytes.
@@ -1230,6 +1245,7 @@ impl Backend for KvmBackend {
 
     fn validate_snapshot_state(&self, state: &VcpuState) -> Result<()> {
         self.ensure_host_affinity()?;
+        self.validate_host_cpu_vendor(state)?;
         self.validate_host_core_class(state)?;
         validate_kvm_xsave_mxcsr_presence(&state.xsave, state.xsave_restore_bv)
     }
@@ -1245,6 +1261,7 @@ impl Backend for KvmBackend {
 
     fn validate_import_state(&self, state: &VcpuState) -> Result<()> {
         self.ensure_host_affinity()?;
+        self.validate_host_cpu_vendor(state)?;
         self.validate_host_core_class(state)?;
         let xsave_len = self.xsave2_size.unwrap_or(size_of::<kvm_xsave>());
         validate_restore_shape(
@@ -1399,6 +1416,10 @@ impl Backend for KvmBackend {
 
     fn host_core_class(&self) -> Option<HostCoreClass> {
         self.host_affinity.class()
+    }
+
+    fn host_cpu_vendor(&self) -> Option<HostCpuVendor> {
+        Some(self.host_cpu_vendor)
     }
 
     fn cancellation_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
@@ -1718,6 +1739,30 @@ mod xsave_diagnostic {
         assert!(matches!(
             backend.restore(&wrong_class),
             Err(BackendError::HostCoreClassMismatch { .. })
+        ));
+        assert_eq!(backend.save().unwrap(), before);
+        assert!(before.host_cpu_vendor.is_some());
+        assert_eq!(backend.host_cpu_vendor(), before.host_cpu_vendor);
+        let mut wrong_vendor = before.clone();
+        wrong_vendor.host_cpu_vendor = Some(match before.host_cpu_vendor {
+            Some(HostCpuVendor::Intel) => HostCpuVendor::Amd,
+            _ => HostCpuVendor::Intel,
+        });
+        assert!(matches!(
+            backend.validate_snapshot_state(&wrong_vendor),
+            Err(BackendError::HostCpuVendorMismatch { .. })
+        ));
+        assert!(matches!(
+            backend.validate_restore_state(&wrong_vendor),
+            Err(BackendError::HostCpuVendorMismatch { .. })
+        ));
+        assert!(matches!(
+            backend.validate_import_state(&wrong_vendor),
+            Err(BackendError::HostCpuVendorMismatch { .. })
+        ));
+        assert!(matches!(
+            backend.restore(&wrong_vendor),
+            Err(BackendError::HostCpuVendorMismatch { .. })
         ));
         assert_eq!(backend.save().unwrap(), before);
         let original = std::mem::replace(

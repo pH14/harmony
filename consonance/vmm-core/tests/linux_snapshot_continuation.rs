@@ -480,6 +480,33 @@ impl ControlCut {
         .unwrap();
     }
 
+    fn assert_vendor_refused(
+        &self,
+        saved: Option<vmm_backend::HostCpuVendor>,
+        current: Option<vmm_backend::HostCpuVendor>,
+    ) {
+        let mut target = server(
+            compose_stock_virtual_time_restore_target(
+                snapshot_store::Mapping::anonymous(RAM),
+                SEED,
+            )
+            .unwrap(),
+        );
+        let stats = target.snapshot_store_stats();
+        let latest = target.latest_snapshot();
+        match target.import_portable_snapshot(self.portable.as_slice()) {
+            Err(vmm_core::portable_snapshot::PortableSnapshotError::Snapshot(
+                vmm_core::snapshot::SnapshotError::HostCpuVendorMismatch {
+                    saved: refused_saved,
+                    current: refused_current,
+                },
+            )) if refused_saved == saved && refused_current == current => {}
+            other => panic!("portable import on another CPU vendor: {other:?}"),
+        }
+        assert_eq!(target.snapshot_store_stats(), stats);
+        assert_eq!(target.latest_snapshot(), latest);
+    }
+
     fn import(directory: &Path, readback: String) -> Self {
         let oracles = std::fs::read_to_string(directory.join("control-oracles.txt")).unwrap();
         let words: Vec<_> = oracles.split_whitespace().collect();
@@ -558,6 +585,13 @@ fn control_continuation() -> ControlCut {
     cut
 }
 
+fn vendor_name(vendor: Option<vmm_backend::HostCpuVendor>) -> String {
+    match vendor {
+        Some(vendor) => vendor.bytes().escape_ascii().to_string(),
+        None => "none".into(),
+    }
+}
+
 fn import(directory: &Path) {
     let memory = std::fs::read(directory.join("memory.bin")).unwrap();
     assert_eq!(memory.len(), RAM);
@@ -578,10 +612,26 @@ fn import(directory: &Path) {
         ["None", "Some(Performance)", "Some(Efficiency)"].contains(&source_class.as_str()),
         "known retained source core class"
     );
+    let source_vendor = state
+        .host_cpu_vendor
+        .map(vmm_backend::HostCpuVendor::from_bytes);
     println!("X3_SOURCE_CLASS={source_class}");
     println!("X3_TARGET_CLASS={:?}", before_cpu.host_core_class);
+    println!("X3_SOURCE_VENDOR={}", vendor_name(source_vendor));
+    println!(
+        "X3_TARGET_VENDOR={}",
+        vendor_name(before_cpu.host_cpu_vendor)
+    );
+    assert!(
+        source_vendor.is_some(),
+        "a KVM snapshot records its CPU vendor"
+    );
     match vmm.restore_snapshot(&memory, &state) {
         Ok(()) => {
+            assert_eq!(
+                source_vendor, before_cpu.host_cpu_vendor,
+                "different CPU vendors must refuse admission"
+            );
             assert_eq!(
                 source_class,
                 format!("{:?}", before_cpu.host_core_class),
@@ -625,6 +675,28 @@ fn import(directory: &Path) {
                 .expect("refused target must remain reusable for an admitted local snapshot");
             observation(&mut vmm, false).assert_raw_matches(&own_expected);
             println!("X3_IMPORT=refused-host-core-class-unchanged");
+        }
+        Err(VmmError::Snapshot(vmm_core::snapshot::SnapshotError::HostCpuVendorMismatch {
+            saved,
+            current,
+        })) if saved == source_vendor
+            && current == before_cpu.host_cpu_vendor
+            && saved != current =>
+        {
+            assert_eq!(vmm.vcpu_record().unwrap(), before_cpu);
+            assert_eq!(blake3::hash(vmm.guest_memory()), before_ram);
+            assert_eq!(vmm.effective_vns(), before_time);
+            assert!(vmm.serial_output().is_empty());
+            ControlCut::import(directory, expected.readback.clone())
+                .assert_vendor_refused(saved, current);
+            let mut own_source = boot();
+            until(&mut own_source, b"X3_READY\r\n", false);
+            let own_cut = Cut::capture(&mut own_source);
+            let own_expected = observation(&mut own_source, false);
+            vmm.restore_snapshot(&own_cut.memory, &own_cut.state)
+                .expect("refused target must remain reusable for an admitted local snapshot");
+            observation(&mut vmm, false).assert_raw_matches(&own_expected);
+            println!("X3_IMPORT=refused-host-vendor-unchanged");
         }
         Err(error) => panic!("unqualified import refusal: {error:?}"),
     }

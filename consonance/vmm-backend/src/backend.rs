@@ -14,6 +14,42 @@ pub enum HostCoreClass {
     Efficiency = 2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostCpuVendor {
+    Intel,
+    Amd,
+    Other([u8; 12]),
+}
+
+impl HostCpuVendor {
+    const INTEL: [u8; 12] = *b"GenuineIntel";
+    const AMD: [u8; 12] = *b"AuthenticAMD";
+
+    pub fn from_bytes(bytes: [u8; 12]) -> Self {
+        match bytes {
+            Self::INTEL => Self::Intel,
+            Self::AMD => Self::Amd,
+            other => Self::Other(other),
+        }
+    }
+
+    pub fn from_cpuid(ebx: u32, edx: u32, ecx: u32) -> Self {
+        let mut bytes = [0; 12];
+        bytes[..4].copy_from_slice(&ebx.to_le_bytes());
+        bytes[4..8].copy_from_slice(&edx.to_le_bytes());
+        bytes[8..].copy_from_slice(&ecx.to_le_bytes());
+        Self::from_bytes(bytes)
+    }
+
+    pub fn bytes(self) -> [u8; 12] {
+        match self {
+            Self::Intel => Self::INTEL,
+            Self::Amd => Self::AMD,
+            Self::Other(bytes) => bytes,
+        }
+    }
+}
+
 pub trait Backend {
     type A: Arch;
 
@@ -141,6 +177,10 @@ pub trait Backend {
     fn capabilities(&self) -> Capabilities<<Self::A as Arch>::Caps>;
 
     fn host_core_class(&self) -> Option<HostCoreClass> {
+        None
+    }
+
+    fn host_cpu_vendor(&self) -> Option<HostCpuVendor> {
         None
     }
 
@@ -291,6 +331,10 @@ impl<B: Backend + ?Sized> Backend for Box<B> {
         (**self).host_core_class()
     }
 
+    fn host_cpu_vendor(&self) -> Option<HostCpuVendor> {
+        (**self).host_cpu_vendor()
+    }
+
     fn cancellation_flag(&self) -> Option<Arc<AtomicBool>> {
         (**self).cancellation_flag()
     }
@@ -298,7 +342,7 @@ impl<B: Backend + ?Sized> Backend for Box<B> {
 
 #[cfg(test)]
 mod tests {
-    use super::Backend;
+    use super::{Backend, HostCpuVendor};
     use crate::arch::x86::{Injection, VcpuState, X86, X86Caps, X86Completion, X86Policy};
     use crate::error::{BackendError, Result};
     use crate::exit::{Capabilities, CommonExit, Exit, ExitCounts};
@@ -445,6 +489,37 @@ mod tests {
                 name: "default-retire-test",
                 arch: X86Caps,
             }
+        }
+    }
+
+    #[test]
+    fn cpu_vendor_reads_cpuid_leaf_zero_and_keeps_unknown_vendors_exact() {
+        let leaf = |vendor: &[u8; 12]| {
+            let word = |i: usize| u32::from_le_bytes(vendor[i..i + 4].try_into().unwrap());
+            (word(0), word(4), word(8))
+        };
+        for (name, vendor) in [
+            (b"GenuineIntel", HostCpuVendor::Intel),
+            (b"AuthenticAMD", HostCpuVendor::Amd),
+            (b"HygonGenuine", HostCpuVendor::Other(*b"HygonGenuine")),
+            (b"AMDisbetter!", HostCpuVendor::Other(*b"AMDisbetter!")),
+            (&[0xff; 12], HostCpuVendor::Other([0xff; 12])),
+        ] {
+            let (ebx, edx, ecx) = leaf(name);
+            assert_eq!(HostCpuVendor::from_cpuid(ebx, edx, ecx), vendor);
+            assert_eq!(HostCpuVendor::from_bytes(*name), vendor);
+            assert_eq!(vendor.bytes(), *name);
+        }
+        assert_ne!(HostCpuVendor::Other(*b"GenuineIotel"), HostCpuVendor::Intel);
+        assert_eq!(DefaultRetireBackend::default().host_cpu_vendor(), None);
+        #[cfg(feature = "mock")]
+        {
+            let boxed =
+                Box::new(crate::MockBackend::new().with_host_cpu_vendor(HostCpuVendor::Amd));
+            assert_eq!(
+                <Box<crate::MockBackend> as Backend>::host_cpu_vendor(&boxed),
+                Some(HostCpuVendor::Amd)
+            );
         }
     }
 

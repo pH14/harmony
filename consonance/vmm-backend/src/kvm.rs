@@ -523,12 +523,9 @@ pub(crate) fn cpuid_entries(model: &CpuidModel) -> Vec<kvm_cpuid_entry2> {
         .collect()
 }
 
-pub(crate) fn amd_compatible_vendor(ebx: u32, edx: u32, ecx: u32) -> bool {
-    let mut vendor = [0; 12];
-    vendor[..4].copy_from_slice(&ebx.to_le_bytes());
-    vendor[4..8].copy_from_slice(&edx.to_le_bytes());
-    vendor[8..].copy_from_slice(&ecx.to_le_bytes());
-    vendor == *b"AuthenticAMD" || vendor == *b"HygonGenuine"
+pub(crate) fn amd_compatible_vendor(vendor: crate::HostCpuVendor) -> bool {
+    matches!(vendor, crate::HostCpuVendor::Amd)
+        || vendor == crate::HostCpuVendor::Other(*b"HygonGenuine")
 }
 
 pub(crate) fn guest_intel_vendor(model: &CpuidModel) -> bool {

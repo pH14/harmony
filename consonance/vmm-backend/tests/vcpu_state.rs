@@ -154,6 +154,7 @@ fn arb_vcpu_state() -> impl Strategy<Value = VcpuState> {
                 xsave_restore_bv: None,
                 nested_state: None,
                 host_core_class: None,
+                host_cpu_vendor: None,
             },
         )
 }

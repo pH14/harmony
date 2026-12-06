@@ -652,6 +652,16 @@ impl<B: Backend<A = X86>> Vmm<B> {
         &self,
         s: &vm_state::VmState,
     ) -> Result<(VcpuState, u64, X86RestorePrep), VmmError> {
+        let saved_vendor = s
+            .host_cpu_vendor
+            .map(vmm_backend::HostCpuVendor::from_bytes);
+        let current_vendor = self.backend.host_cpu_vendor();
+        if saved_vendor != current_vendor {
+            return Err(VmmError::Snapshot(SnapshotError::HostCpuVendorMismatch {
+                saved: saved_vendor,
+                current: current_vendor,
+            }));
+        }
         let current = self.backend.host_core_class();
         if s.contract_hash != self.contract_hash_for_class_x86(current) {
             let saved = [
@@ -1531,6 +1541,96 @@ mod tests {
         assert_eq!(other_class.guest_memory(), before_memory);
         other_class.restore_guest_memory(&memory).unwrap();
         assert_eq!(other_class.state_hash().unwrap(), source_hash);
+    }
+
+    #[test]
+    fn mock_host_cpu_vendor_binds_restore_but_not_the_state_hash() {
+        use vmm_backend::HostCpuVendor::{Amd, Intel, Other};
+
+        let build = |vendor| {
+            let mut backend = vmm_backend::MockBackend::new().with_host_cpu_vendor(vendor);
+            backend
+                .set_policy(&vmm_backend::arch::x86::X86Policy::default())
+                .unwrap();
+            backend.set_state(xsave_state(None));
+            let mut vmm = Vmm::new(backend, crate::vmm::GuestRam::new(0x1000).unwrap());
+            vmm.wire_snapshot_hashing();
+            vmm
+        };
+        let mut source = build(Intel);
+        let mut source_memory = source.guest_memory().to_vec();
+        source_memory[0x100] = 0x5a;
+        source.restore_guest_memory(&source_memory).unwrap();
+        let source_hash = source.state_hash().unwrap();
+        let saved = source.save_vm_state().unwrap();
+        assert_eq!(saved.host_cpu_vendor, Some(*b"GenuineIntel"));
+        let saved = vm_state::VmState::decode(&saved.encode().unwrap()).unwrap();
+        assert_eq!(saved.host_cpu_vendor, Some(*b"GenuineIntel"));
+        assert_eq!(saved.contract_hash, contract::contract_hash());
+        let memory = source.guest_memory().to_vec();
+
+        let mut same_vendor = build(Intel);
+        same_vendor.restore_snapshot(&memory, &saved).unwrap();
+        assert_eq!(same_vendor.guest_memory(), &memory);
+        assert_eq!(same_vendor.state_hash().unwrap(), source_hash);
+        assert_eq!(
+            same_vendor.save_vm_state().unwrap().host_cpu_vendor,
+            Some(*b"GenuineIntel")
+        );
+
+        let mut other_vendor = build(Amd);
+        let before_hash = other_vendor.state_hash().unwrap();
+        let before_memory = other_vendor.guest_memory().to_vec();
+        let before_snapshot = other_vendor.save_vm_state().unwrap();
+        let Err(VmmError::Snapshot(
+            refusal @ SnapshotError::HostCpuVendorMismatch {
+                saved: Some(Intel),
+                current: Some(Amd),
+            },
+        )) = other_vendor.restore_snapshot(&memory, &saved)
+        else {
+            panic!("an Intel snapshot must be refused on an AMD host");
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "snapshot was captured on an Intel host and this VM runs on an AMD host; \
+             restore it on a host of the CPU vendor that captured it"
+        );
+        assert_eq!(other_vendor.state_hash().unwrap(), before_hash);
+        assert_eq!(other_vendor.guest_memory(), before_memory);
+        assert_eq!(other_vendor.save_vm_state().unwrap(), before_snapshot);
+        other_vendor
+            .restore_snapshot(&before_memory, &before_snapshot)
+            .unwrap();
+        assert_eq!(other_vendor.state_hash().unwrap(), before_hash);
+        other_vendor.restore_guest_memory(&memory).unwrap();
+        assert_eq!(other_vendor.state_hash().unwrap(), source_hash);
+
+        let mut unrecorded = saved.clone();
+        unrecorded.host_cpu_vendor = None;
+        let mut hygon = build(Other(*b"HygonGenuine"));
+        let hygon_hash = hygon.state_hash().unwrap();
+        for (snapshot, message) in [
+            (
+                &saved,
+                "snapshot was captured on an Intel host and this VM runs on a host with CPU \
+                 vendor \"HygonGenuine\"; restore it on a host of the CPU vendor that captured it",
+            ),
+            (
+                &unrecorded,
+                "snapshot was captured on a host that reports no CPU vendor and this VM runs on \
+                 a host with CPU vendor \"HygonGenuine\"; restore it on a host of the CPU vendor \
+                 that captured it",
+            ),
+        ] {
+            let Err(VmmError::Snapshot(refusal @ SnapshotError::HostCpuVendorMismatch { .. })) =
+                hygon.restore_snapshot(&memory, snapshot)
+            else {
+                panic!("a snapshot from another vendor must be refused");
+            };
+            assert_eq!(refusal.to_string(), message);
+            assert_eq!(hygon.state_hash().unwrap(), hygon_hash);
+        }
     }
 
     #[test]

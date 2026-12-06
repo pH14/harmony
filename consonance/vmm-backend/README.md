@@ -972,6 +972,20 @@ the VMM reuses a previously captured CPU record. The stored x86 VMM contract
 binds the same class, so import into the other class is refused before restore.
 The class stays out of the whole-state hash, so fresh boots and replays of one
 input on either class produce one hash.
+Raw KVM CPU snapshots also carry the host's CPUID leaf 0 vendor string, read
+from KVM's supported CPUID when the backend is created, as `HostCpuVendor`
+(Intel, AMD, or the exact 12 bytes of any other vendor). Snapshot validation,
+restore validation, import validation and `restore` refuse a different or
+missing vendor with `HostCpuVendorMismatch` before changing the vCPU, so the
+same backend can restore a matching snapshot afterwards. A snapshot therefore
+restores only on a host of the vendor that captured it. The reason is the x87
+last-instruction pointer: after an x87 instruction such as `fstpl`, Intel
+records its address in the XSAVE x87 area, and AMD records zero when no x87
+exception is pending. The guest
+kernel's own `XSAVE` writes that field into guest RAM without a VM exit, so a
+cross-vendor continuation diverges in guest memory even when every register and
+device matches. The mock backend carries an optional vendor and applies the
+same refusal in `restore`.
 On hosts without these topology masks or a hybrid CPUID indication the class
 is unreported and no hardware homogeneity can be inferred. Compatibility
 across different physical hosts, steppings, and feature sets still requires
