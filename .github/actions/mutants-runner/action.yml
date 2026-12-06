@@ -5,7 +5,8 @@ description: >-
   the runner's disk and memory while it runs. The preinstalled toolchains the
   shard never uses are removed, cargo-mutants copies the tree to whichever of
   / and /mnt has more free space, and a background sampler appends disk and
-  memory use to resources.log in the output directory every minute, so a shard
+  memory use, with the size of each cargo-mutants copy under TMPDIR, to
+  resources.log in the output directory every minute, so a shard
   whose runner is lost still leaves a record if the upload runs.
 inputs:
   output:
@@ -44,6 +45,7 @@ runs:
             {
               date -u +%FT%TZ
               df -m / "${TMPDIR}" | tail -n +2
+              du -sm "${TMPDIR}"/cargo-mutants-* 2>/dev/null
               free -m | sed -n 2,3p
               ps -eo rss=,comm= --sort=-rss | head -3
             } | tr -s " \n" " ;" >>"${OUTPUT}/resources.log"

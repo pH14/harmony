@@ -5,13 +5,9 @@
 # when it has a survivor the baseline does not list. Retry only when the run
 # itself failed: a surviving or timed-out mutant is a real result and must not
 # be retried away. MUTANTS_RECORD=1 records survivors without failing on them.
-# MUTANTS_CONTAIN_MEMORY runs cargo-mutants as the first process of its own PID
-# namespace, with its own /proc, inside a systemd scope with that memory limit.
-# A mutant that signals every process it can see, or allocates without bound,
-# then kills only its own tests instead of the runner agent, which would lose
-# the shard and its logs. The first process of a PID namespace is immune to
-# signals from inside it, so cargo-mutants survives and records the killed
-# test run as a failure, which is not a survivor.
+# MUTANTS_CONTAIN_MEMORY runs cargo-mutants through scripts/mutants-contain.sh
+# with that memory limit, so a mutant that signals every process it can see,
+# or allocates without bound, cannot take down the runner and lose the shard.
 set -uo pipefail
 
 if [[ $# -lt 2 ]]; then
@@ -40,10 +36,8 @@ fi
 
 mutants=(cargo mutants)
 if [[ -n ${MUTANTS_CONTAIN_MEMORY:-} ]]; then
-    mutants=(sudo --preserve-env systemd-run --scope --quiet -p "MemoryMax=${MUTANTS_CONTAIN_MEMORY}"
-        -p MemorySwapMax=0 -p OOMPolicy=continue unshare --pid --fork --mount-proc
-        setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups
-        env "PATH=${PATH}" "HOME=${HOME}" cargo-mutants mutants)
+    mutants=("$(dirname "$0")/mutants-contain.sh" --scope "${MUTANTS_CONTAIN_MEMORY}")
+    printf 'cargo-mutants runs contained and builds under %s\n' "${TMPDIR:-/tmp}"
 fi
 
 for attempt in 1 2; do
