@@ -169,7 +169,7 @@ jobs:
     env:
       SELECTED: ${{ github.event_name == 'schedule' || inputs.shard == 'every' || inputs.shard == format('{0}', matrix.shard) }}
       CARGO_INCREMENTAL: "1"
-      MUTANTS_MEMORY_MAX: 13G
+      MUTANTS_CONTAIN_MEMORY: 13G
       MUTANTS_RECORD: ${{ inputs.record && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4

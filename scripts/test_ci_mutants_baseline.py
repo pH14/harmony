@@ -96,6 +96,10 @@ class KeyTests(unittest.TestCase):
             ("missed", "a/src/lib.rs", "-", "replace | with &"),
         })
 
+    def test_a_killed_test_run_is_not_a_survivor(self):
+        killed = mutant("Failure", "a/src/lib.rs", 20, "replace && with || in Thing::run")
+        self.assertEqual(read_outcomes_from(outcomes(killed, CAUGHT)), collections.Counter())
+
     def test_baseline_text_round_trips_sorted(self):
         survivors = read_outcomes_from(outcomes(OTHER, MISSED, MISSED_MOVED, TIMEOUT))
         text = mb.format_entries(survivors)

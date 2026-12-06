@@ -403,9 +403,16 @@ Each shard runs on a hosted runner with 16 GB of memory. The
 shard never uses, has cargo-mutants copy the tree to whichever of `/` and
 `/mnt` has more free space, and appends disk and memory use to
 `mutants/resources.log` every minute; the artifact upload includes it.
-`MUTANTS_MEMORY_MAX` runs cargo-mutants in a systemd scope with that memory
-limit, so a mutant that allocates without bound is killed inside the scope and
-counts as caught instead of taking the runner down with the shard.
+
+Some mutants signal processes they should not. Replacing `&&` with `||` in
+`uml::group_members` makes the UML process sweep send `SIGKILL` to every process
+it can see, which on a hosted runner includes the runner agent: the job ends
+with "lost communication with the server" and no logs. `MUTANTS_CONTAIN_MEMORY`
+therefore runs cargo-mutants as the first process of its own PID namespace,
+with its own `/proc`, inside a systemd scope with that memory limit. Such a
+mutant kills only the tests in the namespace, and a mutant that allocates
+without bound is killed inside the scope. cargo-mutants survives both and
+records the killed test run as a failure, which is not a survivor.
 
 ## Caches
 
