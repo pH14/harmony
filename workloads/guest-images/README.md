@@ -97,6 +97,17 @@ single vCPU no timer interrupt preempts that loop and the guest stops making
 progress at a fixed exit count. Without progress notifications the channel is
 nil and the loop blocks instead.
 
+The K3s workload also starts the server with
+`CONTAINERD_GODEBUG=gcstoptheworld=2`, which K3s passes to containerd as
+`GODEBUG`, and containerd passes on to each runc shim. The shim sets
+`GOMAXPROCS=4` for itself, so it runs several Go threads on the single vCPU.
+After a collection, its background sweeper loops in user space until every
+other sweeper finishes. If the kernel has descheduled the thread of one of
+those sweepers, the same missing timer interrupt leaves the loop running
+forever and the guest stops making progress. With `gcstoptheworld=2` the
+runtime sweeps the whole heap before it restarts the world, so the background
+sweeper never runs.
+
 The arm64 platform kernel recipe owns its generic namespace and filesystem
 configuration. Workload packages do not select a named platform kernel profile.
 

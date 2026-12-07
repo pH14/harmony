@@ -152,7 +152,15 @@ $BB cat > /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/10-nopivot.
   NoPivotRoot = true
   SystemdCgroup = false
 CFG
-k3s server --config /etc/rancher/k3s/config.yaml --node-ip="$NODE_IP" >"$K3SLOG" 2>&1 &
+# The runc shim runs with GOMAXPROCS=4 on this single vCPU. Its background GC
+# sweeper waits in a user-space loop for any other thread that is still
+# sweeping, and if the kernel descheduled that thread no timer tick ever
+# preempts the loop, because virtual time advances only at exits. Synchronous
+# sweeping at the end of each collection keeps the background sweeper parked.
+# K3s passes CONTAINERD_-prefixed variables to containerd, and so to every
+# shim, with the prefix removed.
+CONTAINERD_GODEBUG=gcstoptheworld=2 \
+    k3s server --config /etc/rancher/k3s/config.yaml --node-ip="$NODE_IP" >"$K3SLOG" 2>&1 &
 K3SPID=$!
 
 # wait_for <max_polls> <desc> <test-cmd...>: poll cooperatively (sleep-paced;
