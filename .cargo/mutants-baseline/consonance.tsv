@@ -1294,9 +1294,6 @@
 3	consonance/unison/src/toy.rs	generate_program	replace % with / in generate_program
 1	consonance/unison/src/toy.rs	generate_program	replace / with * in generate_program
 1	consonance/unison/src/toy.rs	generate_program	replace == with != in generate_program
-1	consonance/unison/src/toy.rs	xorshift64star	replace << with >> in xorshift64star
-2	consonance/unison/src/toy.rs	xorshift64star	replace >> with << in xorshift64star
-3	consonance/unison/src/toy.rs	xorshift64star	replace ^= with |= in xorshift64star
 1	consonance/vm-state/src/arm64.rs	-	replace << with >>
 1	consonance/vm-state/src/arm64.rs	-	replace | with ^
 1	consonance/vm-state/src/arm64.rs	<impl SnapshotRecords for Arm64VmState>::timers	replace <impl SnapshotRecords for Arm64VmState>::timers -> &TimerQueueState with Box::leak(Box::new(Default::default()))

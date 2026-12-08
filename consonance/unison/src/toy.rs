@@ -293,6 +293,24 @@ mod tests {
     }
 
     #[test]
+    fn xorshift64star_matches_the_reference_sequence() {
+        let mut state = 1;
+        let outputs = [
+            xorshift64star(&mut state),
+            xorshift64star(&mut state),
+            xorshift64star(&mut state),
+        ];
+        assert_eq!(
+            outputs,
+            [
+                0x47E4_CE4B_896C_DD1D,
+                0xABCF_A6A8_E079_651D,
+                0xB9D1_0D8F_EB73_1F57
+            ]
+        );
+    }
+
+    #[test]
     fn alu_semantics() {
         let prog = vec![
             asm::loadi(0, 10),
