@@ -355,8 +355,7 @@ the Linux runner, and names each exclusion's reason.
 A survivor is a mutant cargo-mutants reports as missed or as timed out. Every
 survivor the project already knows about is listed in the baseline for its
 family: `.cargo/mutants-baseline/consonance.tsv`, `sdk.tsv` and `harmony.tsv`.
-The Consonance and SDK files do not exist yet, so their shards fail on every
-survivor until a green record run, described below, commits them. The rule is:
+The rule is:
 
 - A survivor that is not in the baseline fails its shard and the run, whether
   it was missed or timed out. A listed mutant that times out instead of being
