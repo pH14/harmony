@@ -238,9 +238,12 @@ Every job declares a trigger class.
   The `Disk Fail Once` job has a 30-minute exception for building the paired
   CLI and the test image before its guest replays.
   The selected `snapshot-store` Miri check has a 45-minute exception for the
-  Store's full resident-verification suite. The selected `vmm-backend` and
-  `consonance-client` Miri checks retain 30-minute exceptions for interpreted
-  snapshot/register-inventory coverage and client cache tests, respectively.
+  Store's full resident-verification suite. The selected `vmm-backend`,
+  `consonance-client` and `vm-state` Miri checks retain 30-minute exceptions
+  for interpreted snapshot/register-inventory coverage, client cache tests and
+  the VM state codec's property tests, respectively. The codec's three
+  interpreted property suites take about 12 minutes together and reached the
+  15-minute limit once the x86 state gained its host CPU vendor section.
   The Store retains its whole library selector, including promotion, fresh
   corruption checks and retained high-slot/recycled-storage fixtures; that
   coverage exceeded the 30-minute job budget. Every other Miri matrix target

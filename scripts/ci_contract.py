@@ -76,7 +76,7 @@ PR_EXTENDED_CHECK_BUDGETS = {
 }
 PR_TIMEOUT_EXPRESSIONS = {
     (f"{WORKFLOW_DIR}/consonance-analysis.yml", "Miri — <Crate>"):
-        "${{ matrix.name == 'snapshot-store' && 45 || (matrix.name == 'vmm-backend' || matrix.name == 'consonance-client') && 30 || 15 }}",
+        "${{ matrix.name == 'snapshot-store' && 45 || (matrix.name == 'vmm-backend' || matrix.name == 'consonance-client' || matrix.name == 'vm-state') && 30 || 15 }}",
 }
 
 
@@ -428,7 +428,8 @@ CONSONANCE_ANALYSIS = Workflow(
             ignored_tests=("consonance-client cache::segments::tests::backing_length_borrows_the_descriptor_without_closing_it",),
             exception="The Store's full resident-verification suite exceeds 30 minutes "
                       "and receives 45 minutes; the backend's interpreted snapshot/register "
-                      "inventory and the client's cache tests retain 30 minutes; "
+                      "inventory, the client's cache tests and the VM state codec's "
+                      "interpreted property tests retain 30 minutes; "
                       "other targets retain 15 minutes."),
         Job("Miri — <Crate> (Whole Crate)", "full", 320,
             ignored_tests=("consonance-client cache::segments::tests::backing_length_borrows_the_descriptor_without_closing_it",),

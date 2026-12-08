@@ -317,7 +317,7 @@ class StructureTests(unittest.TestCase):
         self.assertIn("timeout -k 10 1800 bash cli/tests/investigation.sh", commands)
         self.assertNotIn("scripts/historical-search.sh", commands)
 
-    def test_only_backend_store_and_client_miri_variants_have_extended_budgets(self):
+    def test_only_backend_store_client_and_vm_state_miri_variants_have_extended_budgets(self):
         import yaml
 
         workflow = ci_contract.CONSONANCE_ANALYSIS
@@ -326,7 +326,7 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(registered.timeout_minutes, 45)
         self.assertTrue(registered.exception)
         self.assertEqual(ci_contract.pull_request_budget(workflow.path, registered.name), 45)
-        expression = "${{ matrix.name == 'snapshot-store' && 45 || (matrix.name == 'vmm-backend' || matrix.name == 'consonance-client') && 30 || 15 }}"
+        expression = "${{ matrix.name == 'snapshot-store' && 45 || (matrix.name == 'vmm-backend' || matrix.name == 'consonance-client' || matrix.name == 'vm-state') && 30 || 15 }}"
         self.assertEqual(job["timeout-minutes"], expression)
         self.assertEqual(ci_contract.PR_TIMEOUT_EXPRESSIONS,
                          {(workflow.path, registered.name): expression})
