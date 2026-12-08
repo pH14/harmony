@@ -1630,5 +1630,4 @@
 1	consonance/vmm-core/src/vmm.rs	extend_written	replace += with *= in extend_written
 1	consonance/vmm-core/src/vmm.rs	extend_written	replace += with -= in extend_written
 1	consonance/vmm-core/src/vmm.rs	extend_written	replace match guard last.0 + last.1 == offset with false in extend_written
-1	consonance/vtime/src/pvclock.rs	published	replace < with > in published
 1	consonance/vtime/src/pvclock.rs	stamp	replace | with ^ in stamp
