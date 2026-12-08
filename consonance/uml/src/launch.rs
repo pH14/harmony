@@ -2244,4 +2244,30 @@ mod tests {
         assert!(exit.console.len() <= 16);
         assert!(exit.leftovers.is_empty());
     }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    fn sweep_kills_a_live_group_before_it_returns() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "sleep 60 & exec sleep 60"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = i32::try_from(child.id()).unwrap();
+        let deadline = now() + Duration::from_secs(10);
+        while group_members(group).len() < 2 {
+            assert!(now() < deadline, "the group never had two live members");
+            std::thread::sleep(POLL);
+        }
+        let leftovers = sweep(group);
+        let remaining = group_members(group);
+        kill_group(group);
+        reap_group(group);
+        assert!(
+            leftovers.is_empty(),
+            "sweep returned live members {leftovers:?}"
+        );
+        assert!(remaining.is_empty(), "sweep left members {remaining:?}");
+    }
 }

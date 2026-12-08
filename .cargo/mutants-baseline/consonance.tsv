@@ -1103,7 +1103,6 @@
 1	consonance/uml/src/launch.rs	reap_group	replace <= with > in reap_group
 1	consonance/uml/src/launch.rs	reap_group	replace reap_group with ()
 1	consonance/uml/src/launch.rs	set_parent_death_signal	replace set_parent_death_signal with ()
-1	consonance/uml/src/launch.rs	sweep	replace sweep -> Vec<i32> with vec![]
 1	consonance/uml/src/memory.rs	<impl Drop for GuestMemory>::drop	replace + with - in <impl Drop for GuestMemory>::drop
 1	consonance/uml/src/memory.rs	<impl Drop for GuestMemory>::drop	replace <impl Drop for GuestMemory>::drop with ()
 1	consonance/uml/src/memory.rs	Checkpoints::import_pages	replace < with <= in Checkpoints::import_pages
