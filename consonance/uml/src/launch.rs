@@ -2248,6 +2248,19 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     #[cfg_attr(miri, ignore)]
+    fn wait_for_reports_a_needle_the_console_never_shows() {
+        let directory = tempfile::tempdir().unwrap();
+        let launch = launch(directory.path());
+        let mut guest = shell(&launch, "printf done; exec sleep 60");
+        assert!(guest.wait_for("done", Duration::from_secs(5)).unwrap());
+        assert!(!guest.console_contains("absent"));
+        assert!(!guest.wait_for("absent", Duration::from_millis(50)).unwrap());
+        guest.shutdown().unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
     fn sweep_kills_a_live_group_before_it_returns() {
         let child = Command::new("/bin/sh")
             .args(["-c", "sleep 60 & exec sleep 60"])
