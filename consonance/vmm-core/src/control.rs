@@ -6150,6 +6150,10 @@ mod tests {
                 break;
             }
             pages += 1;
+            assert!(
+                pages <= all.len(),
+                "paging never reached the end of the capture"
+            );
             let body: usize = 6 + page.iter().map(|e| 16 + e.2.len()).sum::<usize>();
             assert!(
                 body <= control_proto::MAX_FRAME_LEN,

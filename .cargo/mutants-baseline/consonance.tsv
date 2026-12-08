@@ -1470,17 +1470,6 @@
 1	consonance/vmm-core/src/control.rs	page_sdk_events	replace += with *= in page_sdk_events
 1	consonance/vmm-core/src/control.rs	page_sdk_events	replace > with < in page_sdk_events
 1	consonance/vmm-core/src/control.rs	page_sdk_events	replace > with >= in page_sdk_events
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(0, 0, vec![0])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(0, 0, vec![1])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(0, 0, vec![])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(0, 1, vec![0])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(0, 1, vec![1])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(0, 1, vec![])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(1, 0, vec![0])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(1, 0, vec![])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(1, 1, vec![0])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(1, 1, vec![1])]
-1	consonance/vmm-core/src/control.rs	page_sdk_events	replace page_sdk_events -> Vec<(u64, u32, Vec<u8>)> with vec![(1, 1, vec![])]
 2	consonance/vmm-core/src/control.rs	sparse_delta_target_pages_digest	replace + with * in sparse_delta_target_pages_digest
 1	consonance/vmm-core/src/control.rs	sparse_delta_target_pages_digest	replace + with - in sparse_delta_target_pages_digest
 1	consonance/vmm-core/src/control.rs	sparse_target_pages_digest	replace + with * in sparse_target_pages_digest
