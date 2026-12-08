@@ -2262,7 +2262,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[cfg_attr(miri, ignore)]
     fn sweep_kills_a_live_group_before_it_returns() {
-        let child = Command::new("/bin/sh")
+        let mut child = Command::new("/bin/sh")
             .args(["-c", "sleep 60 & exec sleep 60"])
             .process_group(0)
             .spawn()
@@ -2276,7 +2276,7 @@ mod tests {
         let leftovers = sweep(group);
         let remaining = group_members(group);
         kill_group(group);
-        reap_group(group);
+        let _ = child.wait();
         assert!(
             leftovers.is_empty(),
             "sweep returned live members {leftovers:?}"
