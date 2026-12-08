@@ -490,6 +490,10 @@ fn malformed_dispatch_edge_cases() {
     let mut dispatcher = test_dispatcher(9);
     let mut resp = [0_u8; MAX_FRAME];
     assert_eq!(dispatcher.dispatch(b"short", &mut resp[..23]), 0);
+    assert_eq!(
+        dispatcher.dispatch(b"short", &mut resp[..HEADER_LEN]),
+        HEADER_LEN
+    );
     let len = dispatcher.dispatch(b"short", &mut resp);
     let (header, payload) = decode(&resp[..len]).unwrap();
     assert_eq!(header.service, 0);

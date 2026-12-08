@@ -796,7 +796,6 @@
 1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for SeededEntropy>::handle	replace - with + in host::<impl Service for SeededEntropy>::handle
 1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for SeededEntropy>::handle	replace < with <= in host::<impl Service for SeededEntropy>::handle
 1	consonance/hypercall-proto/src/lib.rs	host::ConsoleSink::bytes	replace host::ConsoleSink::bytes -> &[u8] with Vec::leak(Vec::new())
-1	consonance/hypercall-proto/src/lib.rs	host::Dispatcher::dispatch	replace < with <= in host::Dispatcher::dispatch
 1	consonance/hypercall-proto/src/lib.rs	host::Dispatcher::dispatch	replace || with && in host::Dispatcher::dispatch
 1	consonance/hypercall-proto/src/lib.rs	host::EventSink::events	replace host::EventSink::events -> &[(u32, Vec<u8>)] with Vec::leak(Vec::new())
 1	consonance/lapic/src/device.rs	Lapic::validate_mmio_offset	replace Lapic::validate_mmio_offset -> Result<(), LapicError> with Ok(())
