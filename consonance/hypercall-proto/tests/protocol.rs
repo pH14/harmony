@@ -528,6 +528,14 @@ fn malformed_dispatch_edge_cases() {
     assert_eq!(header.seq, 78);
     assert_eq!(header.status, Status::Internal as u16);
     assert!(payload.is_empty());
+
+    for count in [0, MAX_PAYLOAD as u32 + 1] {
+        let req = enc_req(ServiceId::Entropy, 1, 79, &le32(count));
+        let len = dispatcher.dispatch(&req, &mut resp);
+        let (header, payload) = decode(&resp[..len]).unwrap();
+        assert_eq!(header.status, Status::BadRequest as u16);
+        assert!(payload.is_empty());
+    }
 }
 
 struct FixedLenTransport(usize);

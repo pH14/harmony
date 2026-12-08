@@ -791,7 +791,6 @@
 2	consonance/hypercall-proto/src/lib.rs	host::<impl Service for MemBlockDevice>::handle	replace < with == in host::<impl Service for MemBlockDevice>::handle
 1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for MemBlockDevice>::handle	replace match guard (1..=BLOCK_READ_MAX_SECTORS as u32).contains(&value) with true in host::<impl Service for MemBlockDevice>::handle
 1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for PvclockRegistrar>::restore_state	delete match arm 0 in host::<impl Service for PvclockRegistrar>::restore_state
-1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for SeededEntropy>::handle	replace && with || in host::<impl Service for SeededEntropy>::handle
 1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for SeededEntropy>::handle	replace += with *= in host::<impl Service for SeededEntropy>::handle
 1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for SeededEntropy>::handle	replace - with + in host::<impl Service for SeededEntropy>::handle
 1	consonance/hypercall-proto/src/lib.rs	host::<impl Service for SeededEntropy>::handle	replace < with <= in host::<impl Service for SeededEntropy>::handle
