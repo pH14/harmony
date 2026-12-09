@@ -687,8 +687,6 @@
 19	consonance/host-code-identity/src/sealed_static.rs	admit_executable_maps	replace || with && in admit_executable_maps
 1	consonance/host-code-identity/src/sealed_static.rs	check_code	replace check_code -> io::Result<()> with Ok(())
 1	consonance/host-code-identity/src/sealed_static.rs	check_code_pages	replace - with / in check_code_pages
-1	consonance/host-code-identity/src/sealed_static.rs	check_code_pages	replace / with % in check_code_pages
-1	consonance/host-code-identity/src/sealed_static.rs	check_code_pages	replace < with <= in check_code_pages
 1	consonance/host-code-identity/src/sealed_static.rs	check_unwritten_code	replace != with == in check_unwritten_code
 1	consonance/host-code-identity/src/sealed_static.rs	check_unwritten_code	replace - with + in check_unwritten_code
 1	consonance/host-code-identity/src/sealed_static.rs	check_unwritten_code	replace - with / in check_unwritten_code
