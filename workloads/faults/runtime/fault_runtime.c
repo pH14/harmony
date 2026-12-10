@@ -118,8 +118,33 @@ static struct harmony_fault_event_state harmony_fault_events = {
     .report_fd = -1,
     .page_fd = -1
 };
-static pthread_once_t harmony_fault_event_once = PTHREAD_ONCE_INIT;
+#define HARMONY_FAULT_START_NONE 0
+#define HARMONY_FAULT_START_RUNNING (-1)
+#define HARMONY_FAULT_START_OFF (-2)
+
+static int harmony_fault_event_started;
+static int harmony_fault_lock_taken;
+static volatile sig_atomic_t harmony_fault_fork_fixup;
 static _Thread_local volatile sig_atomic_t harmony_fault_held;
+static _Thread_local volatile sig_atomic_t harmony_fault_lock_owner;
+static _Thread_local volatile sig_atomic_t harmony_fault_parking;
+
+static void harmony_fault_child_reset(int torn);
+
+static int harmony_fault_fork_registered;
+
+static void harmony_fault_register_fork(void)
+{
+    if (__atomic_exchange_n(&harmony_fault_fork_registered, 1, __ATOMIC_ACQ_REL) == 0)
+        (void)pthread_atfork(NULL, NULL, harmony_fault_after_fork);
+}
+
+static void harmony_fault_register_fork_at_load(void) __attribute__((constructor));
+
+static void harmony_fault_register_fork_at_load(void)
+{
+    harmony_fault_register_fork();
+}
 
 static int harmony_fault_lock(void)
 {
@@ -128,11 +153,20 @@ static int harmony_fault_lock(void)
         harmony_fault_held--;
         return -1;
     }
+    __atomic_store_n(&harmony_fault_lock_taken, 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    harmony_fault_lock_owner = 1;
     return 0;
 }
 
 static void harmony_fault_unlock(void)
 {
+    if (harmony_fault_fork_fixup != 0) {
+        harmony_fault_fork_fixup = 0;
+        harmony_fault_child_reset(0);
+    }
+    harmony_fault_lock_owner = 0;
+    __atomic_store_n(&harmony_fault_lock_taken, 0, __ATOMIC_RELEASE);
     (void)pthread_mutex_unlock(&harmony_fault_events.lock);
     harmony_fault_held--;
 }
@@ -633,10 +667,13 @@ static int harmony_fault_page_map(const uint64_t **page, int *page_fd)
     return 0;
 }
 
+static sigset_t harmony_fault_control_mask;
+
 static void *harmony_fault_event_control(void *arg)
 {
     int fd = *(const int *)arg;
 
+    (void)pthread_sigmask(SIG_SETMASK, &harmony_fault_control_mask, NULL);
     harmony_fault_modules_refresh();
     for (;;) {
         unsigned char request[HARMONY_FAULT_EVENT_CONTROL_FRAME_SIZE];
@@ -737,7 +774,7 @@ static void *harmony_fault_event_control(void *arg)
     return NULL;
 }
 
-static void harmony_fault_event_start(void)
+static int harmony_fault_event_start(void)
 {
     int control_fd = harmony_fault_parse_fd("HARMONY_EVENT_KILL_FD");
     int report_fd = harmony_fault_parse_fd("HARMONY_EVENT_REPORT_FD");
@@ -746,11 +783,11 @@ static void harmony_fault_event_start(void)
     pthread_t thread;
 
     if (control_fd < 0 || report_fd < 0)
-        return;
+        return -1;
     if (harmony_fault_page_map(&page, &page_fd) != 0)
-        return;
+        return -1;
     if (harmony_fault_lock() != 0)
-        return;
+        return -1;
     harmony_fault_events.control_fd = control_fd;
     harmony_fault_events.report_fd = report_fd;
     harmony_fault_events.page = page;
@@ -763,11 +800,10 @@ static void harmony_fault_event_start(void)
         harmony_fault_events.report_fd = -1;
         harmony_fault_events.page = NULL;
         harmony_fault_unlock();
-        return;
+        return -1;
     }
     (void)pthread_detach(thread);
     harmony_fault_unlock();
-    (void)pthread_atfork(NULL, NULL, harmony_fault_after_fork);
 
     {
         unsigned char hello[HARMONY_FAULT_EVENT_REPORT_SIZE];
@@ -781,20 +817,78 @@ static void harmony_fault_event_start(void)
                 harmony_fault_events.park_armed = 0;
                 harmony_fault_unlock();
             }
-            return;
+            return -1;
         }
         if (harmony_fault_lock() == 0) {
             harmony_fault_events.initialized = 1;
             harmony_fault_unlock();
         }
     }
+    return 0;
 }
 
-static void harmony_fault_event_init(void)
+static void harmony_fault_event_begin(int self)
 {
+    sigset_t all;
+    sigset_t previous;
+    int cancel_state;
+    int expected = HARMONY_FAULT_START_NONE;
+
+    (void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+    (void)sigfillset(&all);
+    (void)pthread_sigmask(SIG_BLOCK, &all, &previous);
     harmony_fault_held++;
-    harmony_fault_event_start();
+    if (__atomic_compare_exchange_n(&harmony_fault_event_started, &expected, self, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        harmony_fault_control_mask = previous;
+        __atomic_store_n(&harmony_fault_event_started,
+                         harmony_fault_event_start() == 0 ? HARMONY_FAULT_START_RUNNING
+                                                         : HARMONY_FAULT_START_OFF,
+                         __ATOMIC_RELEASE);
+    }
     harmony_fault_held--;
+    (void)pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    (void)pthread_setcancelstate(cancel_state, NULL);
+}
+
+static int harmony_fault_event_wait(void)
+{
+    struct timespec pause = {0, 1000};
+    int self = (int)getpid();
+
+    harmony_fault_register_fork();
+    for (;;) {
+        int state = __atomic_load_n(&harmony_fault_event_started, __ATOMIC_ACQUIRE);
+
+        if (state == HARMONY_FAULT_START_RUNNING)
+            return 0;
+        if (state == HARMONY_FAULT_START_OFF)
+            return -1;
+        if (state == HARMONY_FAULT_START_NONE) {
+            harmony_fault_event_begin(self);
+            continue;
+        }
+        if (state != self) {
+            (void)__atomic_compare_exchange_n(&harmony_fault_event_started, &state,
+                                              HARMONY_FAULT_START_OFF, 0,
+                                              __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            continue;
+        }
+        (void)nanosleep(&pause, NULL);
+        if (pause.tv_nsec < 1000000)
+            pause.tv_nsec *= 2;
+    }
+}
+
+static int harmony_fault_event_ready(void)
+{
+    int state = __atomic_load_n(&harmony_fault_event_started, __ATOMIC_ACQUIRE);
+
+    if (state == HARMONY_FAULT_START_RUNNING)
+        return 0;
+    if (state == HARMONY_FAULT_START_OFF)
+        return -1;
+    return harmony_fault_event_wait();
 }
 
 static void harmony_fault_park_report(uint64_t site, uint64_t edges)
@@ -1415,6 +1509,49 @@ static void harmony_fault_watch_edge(void)
 
 static void harmony_fault_after_fork(void)
 {
+    static const pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+    int state;
+
+    harmony_fault_held++;
+    state = __atomic_load_n(&harmony_fault_event_started, __ATOMIC_ACQUIRE);
+    if (state > 0)
+        __atomic_store_n(&harmony_fault_event_started, HARMONY_FAULT_START_OFF,
+                         __ATOMIC_RELEASE);
+    if (harmony_fault_lock_owner != 0) {
+        harmony_fault_fork_fixup = 1;
+    } else {
+        int torn = __atomic_load_n(&harmony_fault_lock_taken, __ATOMIC_ACQUIRE) != 0;
+
+        harmony_fault_events.lock = fresh;
+        __atomic_store_n(&harmony_fault_lock_taken, 0, __ATOMIC_RELAXED);
+        harmony_fault_child_reset(torn);
+    }
+#if HARMONY_FAULT_WATCH_SUPPORTED
+    if ((__atomic_exchange_n(&harmony_fault_watch.active, 0, __ATOMIC_ACQ_REL) |
+         __atomic_load_n(&harmony_fault_watch.installed, __ATOMIC_ACQUIRE)) != 0)
+        harmony_fault_watch_restore();
+    if (__atomic_exchange_n(&harmony_fault_watch.installed, 0, __ATOMIC_ACQ_REL) != 0)
+        (void)sigaction(SIGSEGV, &harmony_fault_watch.previous, NULL);
+    __atomic_store_n(&harmony_fault_watch.claimed, 0, __ATOMIC_RELEASE);
+    harmony_fault_watch.pending_count = 0;
+    harmony_fault_watch_pipe_close();
+#endif
+    harmony_fault_held--;
+}
+
+static void harmony_fault_child_reset(int torn)
+{
+    if (torn) {
+        harmony_fault_events.kill_armed = 0;
+        harmony_fault_events.park_armed = 0;
+        harmony_fault_events.park_hold_nanos = 0;
+        harmony_fault_events.park_weight_left = 0;
+        harmony_fault_events.park_paged = 0;
+    }
+    harmony_fault_events.park_inflight = (uint64_t)harmony_fault_parking;
+    harmony_fault_events.deferred = NULL;
+    harmony_fault_events.deferred_count = 0;
+    harmony_fault_events.deferred_capacity = 0;
     harmony_fault_events.new_sites = NULL;
     harmony_fault_events.new_site_count = 0;
     harmony_fault_events.new_site_capacity = 0;
@@ -1424,10 +1561,6 @@ static void harmony_fault_after_fork(void)
         (void)fcntl(harmony_fault_events.page_fd, F_SETFD, FD_CLOEXEC);
         harmony_fault_page_park_clear();
     }
-#if HARMONY_FAULT_WATCH_SUPPORTED
-    harmony_fault_watch_stop();
-    harmony_fault_watch_pipe_close();
-#endif
 }
 
 static void harmony_fault_event_sleep(uint64_t hold_nanos)
@@ -1457,7 +1590,7 @@ static void harmony_fault_runtime_event_at(uint64_t site)
     if (harmony_fault_held != 0)
         return;
     harmony_fault_watch_edge();
-    if (pthread_once(&harmony_fault_event_once, harmony_fault_event_init) != 0)
+    if (harmony_fault_event_ready() != 0)
         return;
     if (harmony_fault_lock() != 0)
         return;
@@ -1488,6 +1621,7 @@ static void harmony_fault_runtime_event_at(uint64_t site)
             harmony_fault_events.page_armed_fired = 1;
         park_claimed = 1;
         harmony_fault_events.park_inflight++;
+        harmony_fault_parking = 1;
         park_hold_nanos = harmony_fault_events.park_hold_nanos;
     }
     if (kill_claimed != 0) {
@@ -1517,6 +1651,7 @@ static void harmony_fault_runtime_event_at(uint64_t site)
             harmony_fault_watch_start(site);
         if (harmony_fault_lock() == 0) {
             harmony_fault_events.park_inflight--;
+            harmony_fault_parking = 0;
             if (harmony_fault_events.initialized != 0 &&
                 harmony_fault_events.park_inflight == 0 &&
                 harmony_fault_events.park_armed == 0 &&
