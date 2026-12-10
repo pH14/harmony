@@ -339,19 +339,6 @@ impl Session {
         Self::new(&kernel_bytes, &initramfs_bytes)
     }
 
-    pub fn from_paths_with_config(
-        kernel: &Path,
-        initramfs: &Path,
-        config: SessionConfig,
-    ) -> Result<Self, Box<dyn Error>> {
-        config.validate()?;
-        let kernel_bytes = std::fs::read(kernel)
-            .map_err(|error| format!("read kernel {}: {error}", kernel.display()))?;
-        let initramfs_bytes = std::fs::read(initramfs)
-            .map_err(|error| format!("read initramfs {}: {error}", initramfs.display()))?;
-        Self::new_with_config(&kernel_bytes, &initramfs_bytes, config)
-    }
-
     pub fn setup_snapshot(&self) -> Result<PortableSnapshot, Box<dyn Error>> {
         self.export_snapshot(self.setup, self.setup_at)
     }
@@ -1235,17 +1222,6 @@ mod tests {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("qualification refused"), "{error}");
             assert_eq!(entries, 0);
-            let config = SessionConfig::default()
-                .with_qualification(execution_contract::Requirement::Qualified(composition));
-            let missing = tempfile::tempdir().unwrap();
-            let error = Session::from_paths_with_config(
-                &missing.path().join("kernel"),
-                &missing.path().join("initramfs"),
-                config,
-            )
-            .unwrap_err()
-            .to_string();
-            assert!(error.contains("qualification refused"), "{error}");
         }
     }
 
