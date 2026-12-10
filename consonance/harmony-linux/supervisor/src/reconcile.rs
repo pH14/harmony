@@ -326,11 +326,6 @@ impl ActiveWindows {
     }
 
     #[must_use]
-    pub fn event_kill_windows(&self) -> &[EventKillWindow] {
-        &self.event_kills
-    }
-
-    #[must_use]
     pub fn pending_process_faults(&self, fired: &[EventKillWindow]) -> u64 {
         let mut pending = 0_u64;
         for (_, actions) in &self.nodes {
@@ -650,7 +645,7 @@ mod tests {
                 start: 10,
             })
         );
-        assert_eq!(active.event_kill_windows().len(), 2);
+        assert_eq!(active.event_kills.len(), 2);
     }
 
     #[test]
