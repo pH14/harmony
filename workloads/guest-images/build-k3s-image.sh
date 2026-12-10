@@ -372,6 +372,10 @@ chmod 0755 "$K3SROOT/k8s/client.sh"
 # traffic is same-subnet on the cni0 bridge — host-gw avoids the vxlan device
 # entirely. A fixed token removes one random input (it would be CRNG-deterministic
 # anyway). A fixed node name keeps the node object reproducible.
+# The apiserver watch cache is off: its watches are the only ones that request
+# etcd progress notifications, and kine's watch loop spins without a system
+# call once a cancelled watch closes its progress channel. On the single vCPU
+# nothing preempts that spin, so virtual time stops (see the README).
 cat >"$K3SROOT/etc/rancher/k3s/config.yaml" <<EOF
 node-name: det-node
 token: harmony-deterministic-token
@@ -384,6 +388,8 @@ disable:
   - metrics-server
   - local-storage
   - coredns
+kube-apiserver-arg:
+  - watch-cache=false
 EOF
 
 # The postgres Pod + Service are baked into the server manifests dir, which k3s

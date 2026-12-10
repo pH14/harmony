@@ -57,6 +57,13 @@ supervisor loads it for a DiskFailOnce window
 replays a failed write, a failed flush, a failed journal commit and a failed
 write into a preallocated extent through it.
 
+The third patch makes `shrink_dcache_parent()` sleep for one jiffy, under
+either Harmony clock, each time its walk finds children that another task is
+tearing down and none it can dispose of itself. The walk causes no exit, so
+without the sleep virtual time stops and the scheduler never runs the task that
+owns the teardown. The Harmony clocks exist only in the VM kernels, so the
+patch lives in this series and leaves the UML kernels unchanged.
+
 The UML trees lack the generic vDSO time-namespace support and node disks, so
 they omit this series.
 
