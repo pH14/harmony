@@ -434,16 +434,21 @@ impl GuestMemory {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static UNMAPPED: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 impl Drop for GuestMemory {
     fn drop(&mut self) {
         if let Some(mapping) = self.mapping.take() {
+            let length = IMAGE_BYTES + mapping.physmem_bytes;
+            #[cfg(test)]
+            UNMAPPED.with(|unmapped| unmapped.set(Some((mapping.base.as_ptr() as usize, length))));
             // SAFETY: the range is the reservation this mapping owns; no slice
             // from `bytes` outlives `self`.
             unsafe {
-                libc::munmap(
-                    mapping.base.as_ptr().cast(),
-                    IMAGE_BYTES + mapping.physmem_bytes,
-                );
+                libc::munmap(mapping.base.as_ptr().cast(), length);
             }
         }
     }
@@ -889,5 +894,21 @@ mod tests {
             .chain_len;
         assert!(imported_chain < MAX_CHAIN_LEN);
         assert_eq!(digest(&imported), digest(&source));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn drop_unmaps_the_whole_reservation() {
+        let mut memory = GuestMemory::new().unwrap();
+        resize(&memory.physmem, PHYSMEM_BYTES as u64).unwrap();
+        memory.map().unwrap();
+        // SAFETY: the slice is only measured and dropped before `memory` is.
+        let reservation = unsafe { memory.bytes() }
+            .map(|bytes| (bytes.as_ptr() as usize, bytes.len()))
+            .unwrap();
+        assert_eq!(reservation.1, IMAGE_BYTES + PHYSMEM_BYTES);
+        UNMAPPED.with(|unmapped| unmapped.set(None));
+        drop(memory);
+        assert_eq!(UNMAPPED.with(std::cell::Cell::get), Some(reservation));
     }
 }

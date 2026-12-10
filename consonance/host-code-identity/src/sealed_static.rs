@@ -555,10 +555,16 @@ fn check_code_pages(
     work: &mut GuardBytes,
 ) -> io::Result<()> {
     let mut entries = [0u8; 65536];
-    let mut page = start / page_size;
+    let first = start / page_size;
+    if first.checked_mul(page_size) != Some(start) {
+        return Err(denied(
+            "executable mapping does not start on a page boundary",
+        ));
+    }
     let end = end / page_size;
-    while page < end {
-        let count = usize::try_from((end - page).min(entries.len() as u64 / 8))
+    let per_read = entries.len() / 8;
+    for page in (first..end).step_by(per_read) {
+        let count = usize::try_from((end - page).min(per_read as u64))
             .map_err(|_| denied("executable mapping length overflows"))?;
         let mut transferred = 0;
         let read = read_exact_counted_at(
@@ -575,7 +581,6 @@ fn check_code_pages(
         {
             return Err(denied("live code page was written after it was loaded"));
         }
-        page += count as u64;
     }
     Ok(())
 }

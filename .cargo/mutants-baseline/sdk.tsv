@@ -1,0 +1,11 @@
+1	src/lib.rs	<impl fmt::Display for SdkError<E>>::fmt	replace <impl fmt::Display for SdkError<E>>::fmt -> fmt::Result with Ok(Default::default())
+1	src/lib.rs	Cursor<'a>::u16	replace Cursor<'a>::u16 with ()
+1	src/lib.rs	PointKind::byte	replace PointKind::byte -> u8 with 0
+1	src/lib.rs	PointKind::byte	replace PointKind::byte -> u8 with 1
+1	src/lib.rs	Sdk<T>::assert_sometimes	delete ! in Sdk<T>::assert_sometimes
+2	src/lib.rs	Sdk<T>::declare	replace > with == in Sdk<T>::declare
+2	src/lib.rs	Sdk<T>::declare	replace > with >= in Sdk<T>::declare
+1	src/lib.rs	Sdk<T>::emit_assert	replace > with >= in Sdk<T>::emit_assert
+1	src/lib.rs	Sdk<T>::emit_state	replace > with >= in Sdk<T>::emit_state
+1	src/lib.rs	Sdk<T>::entropy_fill	replace Sdk<T>::entropy_fill -> Result<(), SdkError<T::Error>> with Ok(())
+1	src/wire.rs	event_id	replace | with ^ in event_id

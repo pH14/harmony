@@ -439,6 +439,9 @@ CONSONANCE_ANALYSIS = Workflow(
                       "exceeds the pull request budget."),
         Job("Mutation Testing — Shard <N>/16", "full", 320,
             exception="Mutation testing rebuilds the component once per mutant."),
+        Job("Mutation Testing — Results", "full", 10,
+            exception="It compares the survivors of every scheduled mutation shard with the "
+                      "committed baseline, so it runs only after those shards."),
         Job("Proofs", "pr", 15, select="kani"),
     ),
 )
@@ -631,6 +634,9 @@ HARMONY_ANALYSIS = Workflow(
                       "request budget."),
         Job("Mutation Testing — Shard <N>/4", "full", 320,
             exception="Mutation testing rebuilds the CLI once per mutant."),
+        Job("Mutation Testing — Results", "full", 10,
+            exception="It compares the survivors of every scheduled mutation shard with the "
+                      "committed baseline, so it runs only after those shards."),
     ),
 )
 

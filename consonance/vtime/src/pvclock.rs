@@ -288,14 +288,16 @@ mod tests {
 
     #[test]
     fn short_slices_are_total_no_ops() {
-        let mut short = vec![0u8; PVCLOCK_PAGE_LEN - 1];
-        assert!(!stamp(&mut short, 1, 2, 3));
-        assert!(!stamp_canonical(&mut short, 1, 2, 3));
-        assert!(!published(&short, 1, 2, 3));
-        assert!(read(&short).is_none());
-        assert!(!set_irq_pending(&mut short, true));
-        assert!(!irq_pending(&short));
-        assert!(short.iter().all(|&b| b == 0), "no partial write");
+        for len in [0, PVCLOCK_PAGE_LEN - 1] {
+            let mut short = vec![0u8; len];
+            assert!(!stamp(&mut short, 1, 2, 3));
+            assert!(!stamp_canonical(&mut short, 1, 2, 3));
+            assert!(!published(&short, 1, 2, 3));
+            assert!(read(&short).is_none());
+            assert!(!set_irq_pending(&mut short, true));
+            assert!(!irq_pending(&short));
+            assert!(short.iter().all(|&b| b == 0), "no partial write");
+        }
     }
 
     #[test]

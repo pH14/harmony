@@ -47,7 +47,9 @@ run on pull requests and pushes where `docs/WORKFLOWS.md` lists them.
 [docs/WORKFLOWS.md](docs/WORKFLOWS.md) is the contract, and
 `scripts/ci_contract.py` is the registry it describes.
 The mutation jobs use cargo-mutants 27.1.0 and round-robin shards; the local
-quality-tool installer pins the same version for matching results.
+quality-tool installer pins the same version for matching results. A survivor
+not in the committed baseline fails the run; `docs/WORKFLOWS.md` describes the
+baseline and how to change it.
 
 ## dissonance workspace
 

@@ -6150,6 +6150,10 @@ mod tests {
                 break;
             }
             pages += 1;
+            assert!(
+                pages <= all.len(),
+                "paging never reached the end of the capture"
+            );
             let body: usize = 6 + page.iter().map(|e| 16 + e.2.len()).sum::<usize>();
             assert!(
                 body <= control_proto::MAX_FRAME_LEN,
@@ -15855,6 +15859,13 @@ mod tests {
     }
 
     fn drain_sdk(server: &mut ControlServer<MockBackend>) -> Vec<(u64, u32, Vec<u8>)> {
+        let captured = match server.vmm.as_ref() {
+            Some(vmm) => vmm.sdk_events().len(),
+            None => server
+                .retired_observations
+                .as_ref()
+                .map_or(0, |retired| retired.sdk_events.len()),
+        };
         let mut all = Vec::new();
         loop {
             let page = match server
@@ -15870,6 +15881,10 @@ mod tests {
                 return all;
             }
             all.extend(page);
+            assert!(
+                all.len() <= captured,
+                "paging returned more events than the capture holds"
+            );
         }
     }
 

@@ -160,7 +160,7 @@ pub(crate) fn decode_dirty_bitmap(
     let base_gfn = slot_gpa / PAGE;
     for (word_idx, &word) in bitmap.iter().enumerate() {
         let mut w = word;
-        while w != 0 {
+        for _ in 0..word.count_ones() {
             let bit = u64::from(w.trailing_zeros());
             w &= w - 1;
             let page = (word_idx as u64) * 64 + bit;

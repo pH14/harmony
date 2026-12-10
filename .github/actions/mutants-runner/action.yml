@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Mutation testing runner
+description: >-
+  Give a cargo-mutants shard the disk it needs on a hosted runner and record
+  the runner's disk and memory while it runs. The preinstalled toolchains the
+  shard never uses are removed, cargo-mutants copies the tree to whichever of
+  / and /mnt has more free space, and a background sampler appends disk and
+  memory use, with the size of each cargo-mutants copy under TMPDIR, to
+  resources.log in the output directory every minute, so a shard
+  whose runner is lost still leaves a record if the upload runs.
+inputs:
+  output:
+    description: Directory that receives resources.log and is uploaded with the shard's results
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Free disk and choose the build disk
+      shell: bash
+      env:
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        mkdir -p "${OUTPUT}"
+        df -h
+        free -m
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        build=$RUNNER_TEMP/mutants
+        if [[ -d /mnt ]] && (( $(df --output=avail -k /mnt | tail -1) > $(df --output=avail -k / | tail -1) )); then
+          sudo mkdir -p /mnt/mutants
+          sudo chown "$(id -u):$(id -g)" /mnt/mutants
+          build=/mnt/mutants
+        fi
+        mkdir -p "${build}"
+        echo "TMPDIR=${build}" >>"$GITHUB_ENV"
+        printf 'cargo-mutants builds under %s\n' "${build}"
+        df -h / "${build}"
+    - name: Sample disk and memory
+      shell: bash
+      env:
+        OUTPUT: ${{ inputs.output }}
+      run: |
+        nohup bash -c '
+          while true; do
+            {
+              date -u +%FT%TZ
+              df -m / "${TMPDIR}" | tail -n +2
+              du -sm "${TMPDIR}"/cargo-mutants-* 2>/dev/null
+              free -m | sed -n 2,3p
+              ps -eo rss=,comm= --sort=-rss | head -3
+            } | tr -s " \n" " ;" >>"${OUTPUT}/resources.log"
+            echo >>"${OUTPUT}/resources.log"
+            sleep 60
+          done' >/dev/null 2>&1 &

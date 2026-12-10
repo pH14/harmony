@@ -2,7 +2,8 @@
 #
 # Lives at `.cargo/mutants.toml` because that is the path cargo-mutants
 # auto-discovers; a bare `cargo mutants -p unison` (the acceptance-check
-# command) and the CI `--in-diff` run both pick it up with no extra flag.
+# command) and the scheduled Analysis mutation jobs both pick it up with no
+# extra flag.
 #
 # Mutation testing mutates the source (flip `<` to `<=`, replace a return value
 # with Default, etc.) and checks whether the test suite notices. A surviving
@@ -53,7 +54,7 @@ exclude_globs = [
     # most of this repository's hardware probes use descriptive filenames
     # rather than `main.rs`. They are the same demo/debug/box-only composition
     # glue described above, and the hosted mutation oracle cannot execute their
-    # HVF or `/dev/kvm` paths. Keep their portable library seams mutation-guarded,
+    # HVF or `/dev/kvm` paths. Keep their portable library interfaces mutation-guarded,
     # but do not count unentered probe mains as surviving library mutants.
     # A multi-file binary keeps its modules in `src/bin/<name>/`, so the glob
     # covers the whole directory, not only the files directly under `src/bin/`.
@@ -92,6 +93,10 @@ exclude_globs = [
     # concrete FFI halves are verified by the exact HVF/KVM hardware lanes.
     "consonance/vmm-backend/src/hvf.rs",
     "consonance/vmm-backend/src/arm64_kvm_sys.rs",
+    # The strict macOS executable identity is declared under
+    # `cfg(target_os = "macos")` in `host-code-identity/src/lib.rs`; the
+    # Linux sealed-static identity beside it stays mutation-guarded.
+    "consonance/host-code-identity/src/macos/**",
 ]
 
 # Equivalent mutations in portable logic.
@@ -112,10 +117,21 @@ exclude_re = [
     # The non-Linux/Miri fallback for the out-of-band minor-fault profiler is
     # cfg-excluded from the Linux mutation oracle, so replacing its `None` with
     # a sentinel `Some` cannot affect that build. Linux exercises the real
-    # getrusage path and its testable seam; macOS exercises this fallback in the
+    # getrusage path and its testable accessor; macOS exercises this fallback in the
     # ordinary all-features checks. Pin the exact fallback line so the live Linux
     # accessor remains mutation-guarded.
-    "consonance/vmm-core/src/control\\.rs:57:5: replace host_minor_faults -> Option<u64> with Some\\([01]\\)",
+    "consonance/vmm-core/src/control\\.rs:66:5: replace host_minor_faults -> Option<u64> with Some\\([01]\\)",
+    # The inline `macos` module of `host-code-identity/src/lib.rs` and the
+    # unsupported-OS `StrictExecutableGuard` stub are cfg-excluded from the
+    # Linux oracle. On Linux that guard name is an alias of
+    # `SealedStaticExecutableGuard` in `sealed_static.rs`, so these names
+    # select only the excluded implementations.
+    "consonance/host-code-identity/src/lib\\.rs:.*( in |replace )macos::",
+    "consonance/host-code-identity/src/lib\\.rs:.*( in |replace )StrictExecutableGuard::",
+    # Test modules behind a compound cfg such as `cfg(all(test, ...))` are
+    # not recognized as test code. Mutating a test's own helpers has no
+    # oracle, the same reasoning as `vmm_backend::contract` above.
+    ": (.* in |replace )([a-z0-9_]+_)?tests::",
     # (b) Provably-equivalent disjoint-bit OR mutants in vmm-core: `a | b` ≡ `a ^ b`
     #     whenever a,b share no set bits — true of every bitwise-flag combine here
     #     (USER_SPACE_MSR_MASK = FILTER|UNKNOWN|INVAL; resolve_cpuid's clear-then-set
@@ -181,6 +197,22 @@ exclude_re = [
     # `|` inside `stamp` sets a sequence bit that may already be set and stays
     # guarded, which the absence of an `in <fn>` suffix distinguishes.
     "consonance/vtime/src/pvclock\\.rs:[0-9]+:[0-9]+: replace \\| with \\^$",
+    # Every bitwise `|` in these functions combines constant flags with
+    # disjoint bits (libc and rustix open, mmap, memfd, seal, poll and
+    # fallocate flags; page-map, park-status, CPUID and CNTV_CTL bits; the
+    # KVM sysreg class above a 16-bit encoding), so OR and XOR are identical.
+    "consonance/client/src/cache/segments\\.rs:.*replace \\| with \\^ in Segment::release$",
+    "consonance/client/src/session/worker\\.rs:.*replace \\| with \\^ in Mapping::new_inner$",
+    "consonance/uml/src/memory\\.rs:.*replace \\| with \\^ in GuestMemory::map$",
+    "consonance/uml/src/profile\\.rs:.*replace \\| with \\^ in pin_path$",
+    "consonance/uml/src/session\\.rs:.*replace \\| with \\^ in Session::(poll_bridge|receive)$",
+    "consonance/uml/src/launch\\.rs:.*replace \\| with \\^ in pass_work_directory$",
+    "consonance/host-code-identity/src/sealed_static\\.rs:.*replace \\| with \\^ in (page_unwritten|scan_code_pages)$",
+    "consonance/process-proto/src/events\\.rs:.*replace \\| with \\^ in decode_reply$",
+    "consonance/vmm-backend/src/kvm_cpuid\\.rs:.*replace \\| with \\^ in feature_words$",
+    "consonance/vmm-backend/src/arm64_kvm_inventory\\.rs:.*replace \\| with \\^ in (sysreg|disposition)$",
+    "consonance/gicv3/src/device\\.rs:.*replace \\| with \\^ in Gicv3::(write_cntv_ctl|restore_shared_snapshot)$",
+    "cli/src/host_boundary\\.rs:.*replace \\| with \\^ in sealed_host$",
     # (g) `impl Backend for Box<B>`'s `inject` forward: `inject` returns
     #     `Result<()>` with no trait-observable effect (no getter on the trait) and
     #     no triggerable error in the mock, so a dropped forward (`Ok(())`) cannot
@@ -221,6 +253,9 @@ exclude_re = [
     "consonance/vmm-core/src/vmm\\.rs.*replace < with <= in .*pvclock_stamp",
     # Host probes require the operating system's hypervisor facilities.
     "cli/src/host\\.rs.*(detect_kvm|detect_hvf)",
+    # `sysctl` runs only from `detect_hvf`; its pure parser `sysctl_value`
+    # stays guarded.
+    "cli/src/host\\.rs:.*replace sysctl ->",
     # `oci::runner`'s `execute` variants are the per-cell hypervisor
     # composition roots (same category as `boot_hvf`/`boot_linux_selected`
     # above) and `drive` is their step loop over a live vCPU: neither can run
@@ -229,7 +264,7 @@ exclude_re = [
     # filtering and cmdline policy they use are unit-tested and stay guarded.
     "cli/src/oci/runner\\.rs.*(execute|drive)",
     # Guest execution is exercised by the OCI and language integration lanes.
-    "cli/src/oci/mod\\.rs.*in execute",
+    "cli/src/oci/mod\\.rs:.*( in |replace )execute( ->|$)",
     # docker/podman subprocess glue: probe for an installed tool, inspect the
     # local image store, pull, save. The oracle host's container-tool state is
     # not controllable from a unit test. The parsing these feed
