@@ -17,8 +17,16 @@ static int json_fd = -1;
 static void forward_json(const char *data, size_t size);
 #define HARMONY_JSON(data, size) forward_json((data), (size))
 #define HARMONY_SITE_JSON(data, size) ((void)(data), (void)(size))
+static ssize_t stalled_write(int fd, const void *data, size_t size);
+#define HARMONY_WRITE(fd, data, size) stalled_write((fd), (data), (size))
 #include "../fault_runtime.c"
 #include "../fault_runtime_shim.c"
+
+struct hold;
+static struct hold *stall;
+static int stall_fd = -1;
+static unsigned char next_byte(int fd);
+static void hold_wait(struct hold *hold);
 
 #define TARGET UINT64_C(0x40)
 #define ARMED HARMONY_FAULT_EVENT_PARK_STATUS_ARMED
@@ -79,12 +87,15 @@ static void exec_as(char *mode, int go, int done)
     _exit(3);
 }
 
-static void visit(int go, int done)
+static void visit(int go, int done, uint64_t counted)
 {
+    uint64_t callbacks;
+
     assert(write(done, "g", 1) == 1);
     assert(next_byte(go) == 'v');
+    callbacks = harmony_fault_events.coverage_callbacks;
     harmony_instrumentation_event(TARGET);
-    _exit(0);
+    _exit(harmony_fault_events.coverage_callbacks == callbacks + counted ? 0 : 4);
 }
 
 static void visit_and_report(int go, int done)
@@ -105,10 +116,163 @@ static void visit_in_child(int go, int done, int execs)
     if (child == 0) {
         if (execs)
             exec_as("visit", go, done);
-        visit(go, done);
+        visit(go, done, 1);
     }
     assert(waitpid(child, &status, 0) == child);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+struct hold {
+    int held[2];
+    int release[2];
+};
+
+static void hold_open(struct hold *hold)
+{
+    assert(pipe(hold->held) == 0);
+    assert(pipe(hold->release) == 0);
+}
+
+static void hold_close(struct hold *hold)
+{
+    assert(close(hold->held[0]) == 0);
+    assert(close(hold->held[1]) == 0);
+    assert(close(hold->release[0]) == 0);
+    assert(close(hold->release[1]) == 0);
+}
+
+static void hold_wait(struct hold *hold)
+{
+    assert(write(hold->held[1], "h", 1) == 1);
+    assert(next_byte(hold->release[0]) == 'r');
+}
+
+static ssize_t stalled_write(int fd, const void *data, size_t size)
+{
+    int expected = fd;
+
+    if (fd >= 0 && __atomic_compare_exchange_n(&stall_fd, &expected, -1, 0,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        hold_wait(stall);
+    return write(fd, data, size);
+}
+
+static void *hold_lock(void *arg)
+{
+    struct hold *hold = arg;
+
+    assert(harmony_fault_lock() == 0);
+    hold_wait(hold);
+    harmony_fault_unlock();
+    return NULL;
+}
+
+static void visit_in_child_while_a_thread_holds_the_lock(int go, int done)
+{
+    struct hold hold;
+    pthread_t thread;
+
+    hold_open(&hold);
+    assert(pthread_create(&thread, NULL, hold_lock, &hold) == 0);
+    assert(next_byte(hold.held[0]) == 'h');
+    visit_in_child(go, done, 0);
+    assert(write(hold.release[1], "r", 1) == 1);
+    assert(pthread_join(thread, NULL) == 0);
+    hold_close(&hold);
+}
+
+static void visit_in_child_while_the_control_thread_holds_the_lock(int go, int done)
+{
+    struct hold hold;
+
+    hold_open(&hold);
+    stall = &hold;
+    __atomic_store_n(&stall_fd, harmony_fault_events.control_fd, __ATOMIC_RELEASE);
+    assert(write(done, "k", 1) == 1);
+    assert(next_byte(hold.held[0]) == 'h');
+    visit_in_child(go, done, 0);
+    assert(write(hold.release[1], "r", 1) == 1);
+    assert(harmony_fault_lock() == 0);
+    harmony_fault_unlock();
+    hold_close(&hold);
+}
+
+static struct {
+    pid_t child;
+    struct harmony_fault_crossing *deferred;
+    size_t deferred_count;
+    const uint64_t *page;
+} signal_fork;
+
+static void finish_the_locked_section_in_the_child(void)
+{
+    uint64_t callbacks;
+
+    assert(harmony_fault_events.deferred == signal_fork.deferred);
+    assert(harmony_fault_events.deferred_count == signal_fork.deferred_count + 1);
+    assert(harmony_fault_events.page == signal_fork.page);
+    assert(harmony_fault_crossing_defer(TARGET, 1) == 0);
+    harmony_fault_unlock();
+    assert(harmony_fault_events.page == NULL);
+    assert(harmony_fault_events.deferred == NULL);
+    assert(harmony_fault_events.deferred_count == 0);
+    assert(harmony_fault_events.park_inflight == 0);
+    callbacks = harmony_fault_events.coverage_callbacks;
+    harmony_instrumentation_event(TARGET);
+    _exit(harmony_fault_events.coverage_callbacks == callbacks + 1 ? 0 : 4);
+}
+
+static void fork_on_signal(int signal)
+{
+    (void)signal;
+    signal_fork.child = fork();
+    if (signal_fork.child == 0)
+        finish_the_locked_section_in_the_child();
+}
+
+static void fork_from_a_signal_while_holding_the_lock(void)
+{
+    struct sigaction action;
+    int status;
+
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = fork_on_signal;
+    assert(sigaction(SIGUSR1, &action, NULL) == 0);
+    assert(harmony_fault_lock() == 0);
+    signal_fork.deferred_count = harmony_fault_events.deferred_count;
+    assert(harmony_fault_crossing_defer(TARGET, 1) == 0);
+    signal_fork.deferred = harmony_fault_events.deferred;
+    signal_fork.page = harmony_fault_events.page;
+    assert(signal_fork.deferred != NULL && signal_fork.page != NULL);
+    assert(raise(SIGUSR1) == 0);
+    assert(signal_fork.child > 0);
+    harmony_fault_events.deferred_count = signal_fork.deferred_count;
+    harmony_fault_unlock();
+    action.sa_handler = SIG_DFL;
+    assert(sigaction(SIGUSR1, &action, NULL) == 0);
+    assert(waitpid(signal_fork.child, &status, 0) == signal_fork.child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static int start_cancelled;
+
+static void *cancelled_first_callback(void *arg)
+{
+    (void)arg;
+    assert(pthread_cancel(pthread_self()) == 0);
+    harmony_instrumentation_event(1);
+    for (;;)
+        pthread_testcancel();
+}
+
+static void start_on_a_cancelled_thread(void)
+{
+    pthread_t thread;
+    void *result;
+
+    assert(pthread_create(&thread, NULL, cancelled_first_callback, NULL) == 0);
+    assert(pthread_join(thread, &result) == 0);
+    assert(result == PTHREAD_CANCELED);
 }
 
 static void run_node(int go, int done)
@@ -123,6 +287,12 @@ static void run_node(int go, int done)
             harmony_instrumentation_event(TARGET);
         else if (byte == 'x')
             exec_as("node", go, done);
+        else if (byte == 'l')
+            visit_in_child_while_a_thread_holds_the_lock(go, done);
+        else if (byte == 'c')
+            visit_in_child_while_the_control_thread_holds_the_lock(go, done);
+        else if (byte == 'o')
+            fork_from_a_signal_while_holding_the_lock();
         else
             visit_in_child(go, done, byte == 'e');
         assert(write(done, "d", 1) == 1);
@@ -283,6 +453,8 @@ static void start(struct node *node, int published, int early)
             assert(close(early_go[0]) == 0);
             assert(close(early_done[1]) == 0);
         }
+        if (start_cancelled)
+            start_on_a_cancelled_thread();
         run_node(go[0], done[1]);
     }
     assert(close(ready[0]) == 0);
@@ -397,6 +569,102 @@ static void a_forked_child_neither_fires_nor_adopts_its_parents_park(void)
     finish(&node);
 }
 
+static void the_parent_keeps_firing_after_the_fork(struct node *node, uint64_t generation)
+{
+    publish_target();
+    park_status(node, 0, ARMED, generation);
+    step(node, 'v');
+    park_status(node, 1, ARMED | FIRED, generation);
+    reports(node, node->fired);
+}
+
+static void a_child_forked_while_another_thread_holds_the_lock_still_runs(void)
+{
+    struct node node;
+
+    start(&node, 0, 0);
+    assert(write(node.go, "l", 1) == 1);
+    assert(next_byte(node.done) == 'g');
+    step(&node, 'v');
+    reports(&node, "");
+    the_parent_keeps_firing_after_the_fork(&node, 2);
+    finish(&node);
+}
+
+static void a_child_forked_while_the_control_thread_holds_the_lock_still_runs(void)
+{
+    struct node node;
+    unsigned char response[HARMONY_FAULT_EVENT_CONTROL_FRAME_SIZE];
+
+    start(&node, 0, 0);
+    assert(write(node.go, "c", 1) == 1);
+    assert(next_byte(node.done) == 'k');
+    send_request(node.control, HARMONY_FAULT_EVENT_CMD_PARK_STATUS, 0, 0);
+    assert(next_byte(node.done) == 'g');
+    step(&node, 'v');
+    read_response(node.control, HARMONY_FAULT_EVENT_CMD_PARK_STATUS, response);
+    reports(&node, "");
+    the_parent_keeps_firing_after_the_fork(&node, 2);
+    finish(&node);
+}
+
+static void a_child_forked_by_a_signal_inside_a_locked_section_finishes_it(void)
+{
+    struct node node;
+
+    start(&node, 0, 0);
+    publish_target();
+    park_status(&node, 0, ARMED, 2);
+    step(&node, 'o');
+    reports(&node, "");
+    the_parent_keeps_firing_after_the_fork(&node, 4);
+    finish(&node);
+}
+
+static void a_start_on_a_cancelled_thread_completes(void)
+{
+    struct node node;
+
+    start_cancelled = 1;
+    start(&node, 0, 0);
+    start_cancelled = 0;
+    the_parent_keeps_firing_after_the_fork(&node, 2);
+    finish(&node);
+}
+
+static void a_child_of_a_stopped_runtime_skips_a_held_lock(void)
+{
+    pid_t process = fork();
+    int status;
+
+    assert(process >= 0);
+    if (process == 0) {
+        struct hold hold;
+        pthread_t thread;
+        pid_t child;
+        uint64_t callbacks;
+
+        harmony_instrumentation_event(1);
+        hold_open(&hold);
+        assert(pthread_create(&thread, NULL, hold_lock, &hold) == 0);
+        assert(next_byte(hold.held[0]) == 'h');
+        child = fork();
+        assert(child >= 0);
+        if (child == 0) {
+            callbacks = harmony_fault_events.coverage_callbacks;
+            harmony_instrumentation_event(TARGET);
+            _exit(harmony_fault_events.coverage_callbacks == callbacks ? 0 : 4);
+        }
+        assert(waitpid(child, &status, 0) == child);
+        assert(write(hold.release[1], "r", 1) == 1);
+        assert(pthread_join(thread, NULL) == 0);
+        hold_close(&hold);
+        _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 5);
+    }
+    assert(waitpid(process, &status, 0) == process);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 static void an_execed_image_maps_the_page_and_adopts_its_record(void)
 {
     struct node node;
@@ -458,6 +726,11 @@ static const struct {
     {"clear", a_clearing_record_disarms_the_park},
     {"stale-disarm", a_disarm_queued_while_stopped_leaves_the_next_park},
     {"fork", a_forked_child_neither_fires_nor_adopts_its_parents_park},
+    {"fork-locked", a_child_forked_while_another_thread_holds_the_lock_still_runs},
+    {"fork-control-locked", a_child_forked_while_the_control_thread_holds_the_lock_still_runs},
+    {"fork-signal-owner", a_child_forked_by_a_signal_inside_a_locked_section_finishes_it},
+    {"fork-stopped-locked", a_child_of_a_stopped_runtime_skips_a_held_lock},
+    {"cancelled-start", a_start_on_a_cancelled_thread_completes},
     {"exec", an_execed_image_maps_the_page_and_adopts_its_record},
     {"fork-exec", a_forked_child_that_execs_leaves_the_page_behind},
     {"early-fork", a_process_forked_before_the_first_callback_never_adopts_a_record},
@@ -475,12 +748,12 @@ int main(int argc, char **argv)
         json_fd = harmony_fault_parse_fd("PAGE_TEST_JSON_FD");
         if (strcmp(argv[1], "node") == 0)
             run_node(go, done);
-        visit(go, done);
+        visit(go, done, 0);
     }
-    alarm(10);
     for (index = 0; index < sizeof(scenarios) / sizeof(scenarios[0]); index++) {
         if (argc == 2 && strcmp(argv[1], scenarios[index].name) != 0)
             continue;
+        alarm(10);
         scenarios[index].run();
         ran++;
     }
