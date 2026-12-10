@@ -292,154 +292,6 @@ fn fitted_hold_us(hold_us: u32, ticks: NonZeroU16) -> u32 {
     )
 }
 
-const OPERATION_KEY_WIDTH: usize = 32;
-
-impl FaultOperation {
-    #[must_use]
-    pub fn key_bytes(&self) -> [u8; OPERATION_KEY_WIDTH] {
-        let mut out = [0u8; OPERATION_KEY_WIDTH];
-        let mut at = 0;
-        let mut put = |field: &[u8]| {
-            out[at..at + field.len()].copy_from_slice(field);
-            at += field.len();
-        };
-        match *self {
-            Self::Wait(ticks) => {
-                put(&[0]);
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::Kill(node, ticks) => {
-                put(&[1]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::EventKill {
-                node,
-                rarity,
-                ticks,
-            } => {
-                put(&[2]);
-                put(&node.to_le_bytes());
-                put(&[rarity]);
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::EventPark {
-                node,
-                edges,
-                hold_us,
-                ticks,
-                target,
-            } => {
-                put(&[3]);
-                put(&node.to_le_bytes());
-                put(&edges.to_le_bytes());
-                put(&hold_us.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-                if let Some(target) = target {
-                    put(&[1]);
-                    put(&target.start.to_le_bytes());
-                    put(&target.end.to_le_bytes());
-                }
-            }
-            Self::Pause(node, ticks) => {
-                put(&[4]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::Restart(node, ticks) => {
-                put(&[5]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::Hook(id, ticks) => {
-                put(&[6]);
-                put(&id.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::KillAll(ticks) => {
-                put(&[7]);
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::PowerLoss(node, ticks) => {
-                put(&[8]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::PowerLossAll(ticks) => {
-                put(&[9]);
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::DiskError(node, ticks) => {
-                put(&[10]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::DiskStall(node, ticks) => {
-                put(&[11]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::DiskCorrupt(node, ticks) => {
-                put(&[12]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::Clock {
-                node,
-                offset_ms,
-                rate_ppm,
-                ticks,
-            } => {
-                put(&[13]);
-                put(&node.to_le_bytes());
-                put(&offset_ms.to_le_bytes());
-                put(&rate_ppm.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::ClockAll {
-                offset_ms,
-                rate_ppm,
-                ticks,
-            } => {
-                put(&[14]);
-                put(&offset_ms.to_le_bytes());
-                put(&rate_ppm.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::EndFaults(ticks) => {
-                put(&[15]);
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::DiskFailOnce(node, ticks) => {
-                put(&[17]);
-                put(&node.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-            }
-            Self::PauseParked {
-                node,
-                edges,
-                hold_us,
-                ticks,
-                target,
-            } => {
-                put(&[16]);
-                put(&node.to_le_bytes());
-                put(&edges.to_le_bytes());
-                put(&hold_us.to_le_bytes());
-                put(&ticks.get().to_le_bytes());
-                if let Some(target) = target {
-                    put(&[1]);
-                    put(&target.start.to_le_bytes());
-                    put(&target.end.to_le_bytes());
-                }
-            }
-        }
-        out
-    }
-}
-
-pub const ACTION_KEY_WIDTH: usize = OPERATION_KEY_WIDTH + 2 + 8;
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 pub struct FaultAction {
     pub operation: FaultOperation,
@@ -526,15 +378,6 @@ impl FaultAction {
             operation: FaultOperation::Wait(ticks),
             ..self
         })
-    }
-
-    pub fn key_bytes(&self) -> [u8; ACTION_KEY_WIDTH] {
-        let mut bytes = [0; ACTION_KEY_WIDTH];
-        bytes[..OPERATION_KEY_WIDTH].copy_from_slice(&self.operation.key_bytes());
-        bytes[OPERATION_KEY_WIDTH..OPERATION_KEY_WIDTH + 2]
-            .copy_from_slice(&self.coverage_quantum.get().to_le_bytes());
-        bytes[OPERATION_KEY_WIDTH + 2..].copy_from_slice(&self.choice.to_le_bytes());
-        bytes
     }
 }
 
@@ -921,17 +764,6 @@ fn clock_fault(offset_ms: i32, rate_ppm: i32, spread: u64) -> Fault {
         rate_ppm,
         spread,
     }
-}
-
-pub fn action_deltas(
-    windows: ActionWindows,
-    actions: &[FaultAction],
-) -> Result<Vec<ActionDelta>, String> {
-    actions
-        .iter()
-        .zip(windows.iter(actions))
-        .map(|(action, window)| window.map(|window| windows.delta(*action, window)))
-        .collect()
 }
 
 pub fn standing_windows(
@@ -1895,13 +1727,9 @@ mod tests {
     }
 
     #[test]
-    fn coverage_quantum_is_keyed_serialized_and_preserved_when_duration_changes() {
+    fn coverage_quantum_is_serialized_and_preserved_when_duration_changes() {
         let operation = FaultOperation::Wait(ticks(4));
         let action = FaultAction::new(operation, ticks(64));
-        assert_ne!(
-            action.key_bytes(),
-            FaultAction::new(operation, ticks(1)).key_bytes()
-        );
         assert_eq!(action.with_ticks(ticks(9)).coverage_quantum, ticks(64));
         let encoded = serde_json::to_string(&action).unwrap();
         assert_eq!(
@@ -2086,8 +1914,8 @@ mod tests {
         let encoded = serde_json::to_string(&actions).unwrap();
         let replay: Vec<FaultAction> = serde_json::from_str(&encoded).unwrap();
         assert_eq!(
-            action_deltas(WINDOWS, &actions),
-            action_deltas(WINDOWS, &replay)
+            standing_windows(WINDOWS, &[], &actions),
+            standing_windows(WINDOWS, &[], &replay)
         );
     }
 
@@ -2231,7 +2059,7 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_pause_is_its_own_action_in_keys_text_and_binary() {
+    fn a_parked_pause_is_its_own_action_in_text_and_binary() {
         let target = ParkTarget::new(8, 16);
         let park = FaultOperation::EventPark {
             node: 1,
@@ -2247,12 +2075,6 @@ mod tests {
             ticks: ticks(9),
             target,
         };
-        assert_ne!(park.key_bytes(), parked.key_bytes());
-        assert_ne!(
-            FaultOperation::Pause(1, ticks(9)).key_bytes(),
-            parked.key_bytes()
-        );
-        assert_eq!(parked.key_bytes()[0], 16);
         assert_eq!(
             parked.with_ticks(ticks(4)),
             FaultOperation::PauseParked {
@@ -2295,11 +2117,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_keeps_its_key_text_and_binary() {
+    fn a_pause_keeps_its_text_and_binary() {
         let pause = FaultAction::from(FaultOperation::Pause(1, ticks(9))).with_choice(7);
-        let mut key = [0_u8; OPERATION_KEY_WIDTH];
-        key[..4].copy_from_slice(&[4, 1, 0, 9]);
-        assert_eq!(pause.operation.key_bytes(), key);
         assert_eq!(
             serde_json::to_string(&pause).unwrap(),
             r#"{"operation":{"Pause":[1,9]},"coverage_quantum":1024,"choice":7}"#
@@ -2311,11 +2130,8 @@ mod tests {
     }
 
     #[test]
-    fn a_fail_once_keeps_its_key_text_and_binary() {
+    fn a_fail_once_keeps_its_text_and_binary() {
         let failure = FaultAction::from(FaultOperation::DiskFailOnce(1, ticks(300))).with_choice(5);
-        let mut key = [0_u8; OPERATION_KEY_WIDTH];
-        key[..5].copy_from_slice(&[17, 1, 0, 44, 1]);
-        assert_eq!(failure.operation.key_bytes(), key);
         assert_eq!(
             serde_json::to_string(&failure).unwrap(),
             r#"{"operation":{"DiskFailOnce":[1,300]},"coverage_quantum":1024,"choice":5}"#
@@ -2327,7 +2143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_changes_the_action_key_and_entropy_seed() {
+    fn a_choice_changes_the_entropy_seed() {
         let action = FaultAction::from(FaultOperation::Wait(ticks(4)));
         assert_eq!(action.entropy_seed(11), 11);
         let first = action.with_choice(1);
@@ -2338,7 +2154,6 @@ mod tests {
             first.entropy_seed(11),
             action.with_choice(1).entropy_seed(11)
         );
-        assert_ne!(first.key_bytes(), second.key_bytes());
         assert_eq!(first.with_ticks(ticks(9)).choice, 1);
     }
 
@@ -2481,10 +2296,6 @@ mod tests {
             Some((EVERY_NODE, Fault::ProcRestart))
         );
         assert_eq!((fault.start, fault.end), window);
-        assert_ne!(
-            FaultOperation::KillAll(ticks(50)).key_bytes(),
-            FaultOperation::Kill(0, ticks(50)).key_bytes()
-        );
     }
 
     #[test]
@@ -2512,14 +2323,6 @@ mod tests {
                 ]
             );
         }
-        assert_ne!(
-            FaultOperation::PowerLoss(0, ticks(50)).key_bytes(),
-            FaultOperation::Kill(0, ticks(50)).key_bytes()
-        );
-        assert_ne!(
-            FaultOperation::PowerLossAll(ticks(50)).key_bytes(),
-            FaultOperation::KillAll(ticks(50)).key_bytes()
-        );
     }
 
     #[test]
@@ -2559,16 +2362,6 @@ mod tests {
             assert_eq!((standing.start, standing.end), (window.0, end));
             assert_eq!(operation.with_ticks(ticks(9)).ticks(), 9);
         }
-        let keys = [
-            FaultOperation::DiskError(0, ticks(50)),
-            FaultOperation::DiskStall(0, ticks(50)),
-            FaultOperation::DiskCorrupt(0, ticks(50)),
-            FaultOperation::DiskFailOnce(0, ticks(50)),
-            FaultOperation::PowerLoss(0, ticks(50)),
-            FaultOperation::Restart(0, ticks(50)),
-        ]
-        .map(|operation| operation.key_bytes());
-        assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
     }
 
     #[test]
@@ -2617,25 +2410,6 @@ mod tests {
             assert_eq!(action.ticks(), 50);
             assert_eq!(action.with_ticks(ticks(9)).ticks(), 9);
         }
-        let shift = |offset_ms, rate_ppm| FaultOperation::Clock {
-            node: 0,
-            offset_ms,
-            rate_ppm,
-            ticks: ticks(50),
-        };
-        let keys = [
-            shift(1, 0).key_bytes(),
-            shift(-1, 0).key_bytes(),
-            shift(0, 1).key_bytes(),
-            FaultOperation::ClockAll {
-                offset_ms: 1,
-                rate_ppm: 0,
-                ticks: ticks(50),
-            }
-            .key_bytes(),
-            FaultOperation::Kill(0, ticks(50)).key_bytes(),
-        ];
-        assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
     }
 
     #[test]

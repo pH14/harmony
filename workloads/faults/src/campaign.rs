@@ -169,10 +169,6 @@ impl FaultWorkload {
         &self.keys
     }
 
-    pub fn key_of(&self, observations: &FaultObservations) -> Option<AssertionKey> {
-        self.keys.key(observations)
-    }
-
     pub fn fresh_target(&self) -> Result<FaultTarget, String> {
         FaultTarget::fresh(&self.kernel, &self.initramfs, &self.config)
             .map(|target| target.with_keys(Arc::clone(&self.keys)))
@@ -2838,11 +2834,12 @@ mod tests {
                 .with_instrumented_events(true),
         );
         let key = |alive| {
-            game.key_of(&FaultObservations {
-                alive,
-                ..FaultObservations::default()
-            })
-            .unwrap()
+            game.keys()
+                .key(&FaultObservations {
+                    alive,
+                    ..FaultObservations::default()
+                })
+                .unwrap()
         };
         let parent = key(7);
         let request = game.duration_request(&run, parent, None).unwrap();
@@ -2882,11 +2879,12 @@ mod tests {
         };
         let draw = DurationDraw {
             context: game.keys().context(
-                game.key_of(&FaultObservations {
-                    event_ready: 1,
-                    ..FaultObservations::default()
-                })
-                .unwrap(),
+                game.keys()
+                    .key(&FaultObservations {
+                        event_ready: 1,
+                        ..FaultObservations::default()
+                    })
+                    .unwrap(),
             ),
             max_duration: NonZeroU64::new(ADAPTIVE_DURATION_MAX_TICKS).unwrap(),
             duration: NonZeroU64::new(256).unwrap(),
@@ -2978,11 +2976,12 @@ mod tests {
         };
         let ready = |event_ready| DurationDraw {
             context: game.keys().context(
-                game.key_of(&FaultObservations {
-                    event_ready,
-                    ..FaultObservations::default()
-                })
-                .unwrap(),
+                game.keys()
+                    .key(&FaultObservations {
+                        event_ready,
+                        ..FaultObservations::default()
+                    })
+                    .unwrap(),
             ),
             max_duration: NonZeroU64::new(ADAPTIVE_DURATION_MAX_TICKS).unwrap(),
             duration: NonZeroU64::new(256).unwrap(),
@@ -3212,11 +3211,12 @@ mod tests {
             .with_instrumented_events(true);
         let draw = |event_ready| DurationDraw {
             context: game.keys().context(
-                game.key_of(&FaultObservations {
-                    event_ready,
-                    ..FaultObservations::default()
-                })
-                .unwrap(),
+                game.keys()
+                    .key(&FaultObservations {
+                        event_ready,
+                        ..FaultObservations::default()
+                    })
+                    .unwrap(),
             ),
             max_duration: NonZeroU64::new(ADAPTIVE_DURATION_MAX_TICKS).unwrap(),
             duration: NonZeroU64::new(256).unwrap(),
