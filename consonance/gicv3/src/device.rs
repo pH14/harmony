@@ -613,19 +613,6 @@ impl Gicv3 {
         self.timer_fired = false;
     }
 
-    pub fn read_cntv_ctl(&self, now_vns: u64) -> u64 {
-        let mut v = self.cntv_ctl;
-        if self.cntv_ctl & CNTV_CTL_ENABLE != 0 && self.deadline_vns().is_some_and(|d| now_vns >= d)
-        {
-            v |= 1 << 2;
-        }
-        v
-    }
-
-    pub fn read_cntv_cval(&self) -> u64 {
-        self.cntv_cval
-    }
-
     pub fn next_timer_deadline(&self) -> Option<u64> {
         if self.cntv_ctl & CNTV_CTL_ENABLE == 0
             || self.cntv_ctl & CNTV_CTL_IMASK != 0
@@ -1262,16 +1249,6 @@ mod tests {
         assert_eq!(g.next_timer_deadline(), None);
         g.write_cntv_ctl(0);
         assert_eq!(g.next_timer_deadline(), None);
-    }
-
-    #[test]
-    fn cntv_ctl_reads_back_istatus() {
-        let mut g = gic();
-        g.write_cntv_cval(125);
-        g.write_cntv_ctl(CNTV_CTL_ENABLE);
-        assert_eq!(g.read_cntv_ctl(0), CNTV_CTL_ENABLE);
-        assert_eq!(g.read_cntv_ctl(2000), CNTV_CTL_ENABLE | (1 << 2));
-        assert_eq!(g.read_cntv_cval(), 125);
     }
 
     #[test]
