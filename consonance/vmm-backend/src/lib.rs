@@ -54,7 +54,7 @@ pub use arch::x86::{
     restore_xsave_image,
 };
 pub use arch::{Arch, ArchExit};
-pub use backend::{Backend, HostCoreClass};
+pub use backend::{Backend, HostCoreClass, HostCpuVendor};
 pub use error::{BackendError, Result};
 pub use exit::{
     Capabilities, CommonExit, Exit, ExitCounts, ExitReason, HypercallFrame, StoreCompletions,

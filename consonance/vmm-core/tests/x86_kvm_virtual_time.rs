@@ -159,7 +159,7 @@ fn checkpoint_hash(
     diagnostics: Option<&Path>,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"x1-live-state-v3\0");
+    hasher.update(b"x1-live-state-v4\0");
     let mut ram = vec![0; RAM_LEN];
     backend
         .read_guest(Gpa(0), &mut ram)
@@ -178,6 +178,8 @@ fn checkpoint_hash(
     }
     state.xsave_restore_bv =
         vmm_backend::logical_xsave_restore_bv(&state.xsave, state.xsave_restore_bv).unwrap();
+    state.host_cpu_vendor = None;
+    state.host_core_class = None;
     hasher.update(format!("{state:?}").as_bytes());
     let hash: [u8; 32] = hasher.finalize().into();
     if let Some(directory) = diagnostics {

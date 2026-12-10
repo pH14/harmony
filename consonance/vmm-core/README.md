@@ -47,7 +47,8 @@ Execution Protocol partition and are suitable for explicit filtered Miri runs.
 
 The live X1 real-mode fixture initializes CS, SS and TR segment types explicitly
 before execution, rather than inheriting vendor-dependent KVM reset values.
-Its checkpoints still hash the complete saved CPU state. The hardware
+Its checkpoints hash the complete saved CPU state except the host CPU vendor
+and core class, which describe the capturing host rather than the guest. The hardware
 qualification retains setup and checkpoint witnesses, RAM and normalized logs
 as described in [the qualification registry](../../scripts/qualification/README.md).
 Production Linux composition also copies the entry state's complete task
@@ -77,18 +78,15 @@ fixture does not establish a complete backend register inventory or qualify
 Arm Linux continuation.
 
 These are strict acceptance obligations, not a claim of universal portability.
-At source `9673f33363395f0850cd2cb5e704432d33434180`, the retained
-[hardware run](https://github.com/pH14/harmony/actions/runs/39159236856)
-passes the AMD local/export and five AMD import arms. One hosted import matches
-READY and the independent guest record, then fails the DONE whole-state hash.
-The same retained executable and AMD cut reproduce that failure on nested Intel
-KVM. Intel records the post-cut `fstpl` address in x87's last-instruction pointer;
-the AMD expected state has zero there. The difference reaches guest RAM through
-the kernel's saved FPU image, as well as the VCPU and encoded snapshot. Neither
-guest-visible state nor RAM is normalized away. The strict cross-vendor oracle
-remains failing, so cross-vendor whole-state identity is unqualified. Standard
-libraries remain supported; CPU provenance warnings are advisory. This finite
-state witness complements the numerical portability limits in
+An x86 snapshot restores only on a host of the CPU vendor that captured it. After
+an x87 instruction such as `fstpl`, Intel records its address in the x87
+last-instruction pointer and AMD records zero when no x87 exception is pending.
+The guest kernel saves that pointer into its FPU image in guest RAM with its own
+`XSAVE`, which KVM cannot intercept, so an Intel/AMD continuation diverges in
+RAM and CPU state even when READY state and guest output match. Neither
+guest-visible state nor RAM is normalized away; the cross-vendor import is
+refused instead. Standard libraries remain supported; CPU provenance warnings
+are advisory. The numerical portability limits are tracked in
 [#733](https://github.com/pH14/harmony/issues/733).
 
 `Vmm::run` repeatedly obtains one backend exit, classifies it through the
@@ -253,7 +251,7 @@ fingerprint and snapshot machinery cover guest memory, vCPU state, device state,
 timer state, virtual time, entropy, control state, and protocol state. Vendor
 fingerprint encodings cover the complete state records used for restore, while
 the complete portable artifact digest covers the same persisted bytes. The
-VMST uses the current version 8 wire format; a present `xsave_restore_bv`
+VMST uses the current version 9 wire format; a present `xsave_restore_bv`
 intentionally changes the VCPU identity.
 Dirty-page drains and resets distinguish unsupported tracking from backend
 errors. Unsupported tracking permits a full capture; an operational error
@@ -881,6 +879,18 @@ also refuses capture and restore. Hosts without reported class masks and
 without a hybrid CPUID indication require placement qualification; a host
 reporting hybrid CPUID without the masks is refused. Cross-host placement and
 broader XSAVE state lie outside the qualified set.
+The raw CPU record and the stored x86 snapshot (`VmState` tag 17) also carry
+the capturing host's CPUID vendor string as `vmm_backend::HostCpuVendor`.
+Raw restore and portable import compare it with the backend's vendor before
+the contract and core-class checks and refuse a different or missing vendor
+with `SnapshotError::HostCpuVendorMismatch`, naming both hosts, before changing
+the guest; the backend repeats the check as `BackendError::HostCpuVendorMismatch`.
+The vendor is not part of the logical state: the whole-state hash projects it
+out of the vCPU, so the hashed `VmState` omits tag 17 and one guest has one
+hash on either vendor. A mock-backed test checks the same-vendor restore, the
+refusal with the target's hash, RAM and later restores unchanged, and the
+vendor-independent hash; another checks that portable import refuses before
+minting a snapshot.
 A mock-backed test runs in ordinary CI with snapshot hashing wired. It checks
 that the stored contract binds the class, that restore on the other class is
 refused with both classes named, and that the same guest reported on either

@@ -478,6 +478,12 @@ mod tests {
         fn capabilities(&self) -> vmm_backend::Capabilities<vmm_backend::X86Caps> {
             self.inner.capabilities()
         }
+        fn host_core_class(&self) -> Option<vmm_backend::HostCoreClass> {
+            self.inner.host_core_class()
+        }
+        fn host_cpu_vendor(&self) -> Option<vmm_backend::HostCpuVendor> {
+            self.inner.host_cpu_vendor()
+        }
         fn cancellation_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
             self.inner.cancellation_flag()
         }

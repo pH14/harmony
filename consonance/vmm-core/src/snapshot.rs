@@ -43,6 +43,15 @@ pub enum SnapshotError {
         saved: Option<vmm_backend::HostCoreClass>,
         current: Option<vmm_backend::HostCoreClass>,
     },
+    #[error(
+        "snapshot was captured on {} and this VM runs on {}; restore it on a host of the CPU vendor that captured it",
+        cpu_vendor_name(*.saved),
+        cpu_vendor_name(*.current)
+    )]
+    HostCpuVendorMismatch {
+        saved: Option<vmm_backend::HostCpuVendor>,
+        current: Option<vmm_backend::HostCpuVendor>,
+    },
 }
 
 fn core_class_name(class: Option<vmm_backend::HostCoreClass>) -> &'static str {
@@ -50,6 +59,17 @@ fn core_class_name(class: Option<vmm_backend::HostCoreClass>) -> &'static str {
         Some(vmm_backend::HostCoreClass::Performance) => "performance cores",
         Some(vmm_backend::HostCoreClass::Efficiency) => "efficiency cores",
         None => "a host that reports no core class",
+    }
+}
+
+fn cpu_vendor_name(vendor: Option<vmm_backend::HostCpuVendor>) -> String {
+    match vendor {
+        Some(vmm_backend::HostCpuVendor::Intel) => "an Intel host".into(),
+        Some(vmm_backend::HostCpuVendor::Amd) => "an AMD host".into(),
+        Some(vmm_backend::HostCpuVendor::Other(bytes)) => {
+            format!("a host with CPU vendor \"{}\"", bytes.escape_ascii())
+        }
+        None => "a host that reports no CPU vendor".into(),
     }
 }
 

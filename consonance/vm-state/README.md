@@ -9,12 +9,12 @@ hypervisor dependencies.
 
 ## Format
 
-X86 version 8 and Arm version 11 use a little-endian TLV container: a 10-byte
+X86 version 9 and Arm version 11 use a little-endian TLV container: a 10-byte
 header (magic, version, architecture tag, and section count) followed by sections in ascending tag
 order. X86 records always use the current SREGS and DEBUGREGS layouts with the
-captured CPU fields (`flags` and `pdptrs`). The engine-state and
-`xsave_restore_bv` and nested-state sections are optional within this current
-format. Arm
+captured CPU fields (`flags` and `pdptrs`). The engine-state,
+`xsave_restore_bv`, nested-state and host CPU vendor sections are optional
+within this current format. Arm
 retains its complete architecture-specific record set. Arm version 11 retains
 `MDCCINT_EL1` interrupt controls and rejects older records that lack proof of
 that field, HVF `ACTLR_EL1`, or pointer-authentication key capture. Older output
@@ -51,6 +51,11 @@ X86 tag 16 carries the entire variable-length KVM nested-state header and
 payload. The codec checks the declared size and the supported 128–8320 byte
 bound, and preserves every byte for identity and portable export. The backend
 and VMM validate VMX format, host capability, contract, and capture boundary.
+
+X86 tag 17 carries the capturing host's 12-byte CPUID leaf 0 vendor string,
+such as `GenuineIntel` or `AuthenticAMD`. The codec requires exactly 12 bytes
+and accepts any value; `vmm-core` and the backend compare it with the restoring
+host and refuse a different vendor before applying state.
 
 ## Ownership boundaries
 

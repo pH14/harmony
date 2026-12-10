@@ -21,15 +21,20 @@ EXECUTABLE = "linux_snapshot_continuation"
 TEST = "composed_linux_snapshot_continuation"
 CUT_FILES = ("memory.bin", "state.bin", "observation.txt", "host-class.txt", "oracles.txt", "portable.bin", "control-oracles.txt")
 FILES = (EXECUTABLE, "bzImage", "initramfs-continuation.cpio.gz")
-ORACLES = ['uninterrupted', 'capture-neutral', 'fresh-restore', 'cache-pressure', 'reused-after-detour-or-explicit-amd-refusal', 'corrupt-ram-negative', 'omitted-simd-negative', 'cross-host-fresh-restore', 'cross-vendor-fresh-restore', 'whole-vmm-checkpoints', 'ordered-control-history', 'bounded-conformance', 'seed-sensitivity', 'latent-memory-negative', 'terminal-history', 'after-done-history-negative']
+VERSION = 4
+VENDORS = ("GenuineIntel", "AuthenticAMD")
+IMPORT_OUTCOMES = ("matched", "refused-host-core-class-unchanged", "refused-host-vendor-unchanged")
+ORACLES = ['uninterrupted', 'capture-neutral', 'fresh-restore', 'cache-pressure', 'reused-after-detour-or-explicit-amd-refusal', 'corrupt-ram-negative', 'omitted-simd-negative', 'cross-host-fresh-restore', 'cross-vendor-refusal', 'whole-vmm-checkpoints', 'ordered-control-history', 'bounded-conformance', 'seed-sensitivity', 'latent-memory-negative', 'terminal-history', 'after-done-history-negative']
 
 
 def cell():
     value = Q.read(REGISTRY)
     Q.fields(value, "version cell")
     result = value["cell"]
-    Q.fields(result, "id host_class backend test scope oracles unsupported minimum_import_hosts seeds")
-    if value["version"] != 3 or result["test"] != TEST or result["minimum_import_hosts"] < 2 or result["oracles"] != ORACLES or result["seeds"] != ["0028c0ffee5eedc0", "0028c0ffee5fedc0"]:
+    Q.fields(result, "id host_class backend test scope oracles unsupported minimum_import_hosts minimum_same_vendor_matches seeds")
+    if (value["version"] != VERSION or result["test"] != TEST or result["minimum_import_hosts"] < 2
+            or result["minimum_same_vendor_matches"] < 1 or result["oracles"] != ORACLES
+            or result["seeds"] != ["0028c0ffee5eedc0", "0028c0ffee5fedc0"]):
         raise ValueError("unsupported or vacuous Linux continuation cell")
     return result
 
@@ -45,7 +50,7 @@ def hashes(directory, names):
 def identity(directory):
     value = Q.read(directory / "identity.json")
     Q.fields(value, "version source files registry_sha256 contract_sha256")
-    if value != {"version": 3, "source": source(), "files": hashes(directory, FILES),
+    if value != {"version": VERSION, "source": source(), "files": hashes(directory, FILES),
                  "registry_sha256": Q.digest(REGISTRY),
                  "contract_sha256": Q.digest(ROOT / "consonance/vmm-core/contracts/x86/guest.toml")}:
         raise ValueError("Linux continuation artifact identity mismatch")
@@ -67,7 +72,7 @@ def bundle(directory, kernel, initramfs):
     directory.mkdir(parents=True, exist_ok=False)
     for original, name in zip((Path(binaries[0]), kernel, initramfs), FILES):
         shutil.copy2(original, directory / name)
-    Q.write(directory / "identity.json", {"version": 3, "source": source(), "files": hashes(directory, FILES),
+    Q.write(directory / "identity.json", {"version": VERSION, "source": source(), "files": hashes(directory, FILES),
             "registry_sha256": Q.digest(REGISTRY),
             "contract_sha256": Q.digest(ROOT / "consonance/vmm-core/contracts/x86/guest.toml")})
 
@@ -134,11 +139,18 @@ def evidence(log, kind):
     if not re.search(r"test result: ok\. 1 passed; 0 failed; 0 ignored;", log):
         raise ValueError("incomplete or failed Linux continuation execution")
     if kind == "import":
-        status = marker(log, "IMPORT", "matched|refused-host-core-class-unchanged")
+        status = marker(log, "IMPORT", "|".join(IMPORT_OUTCOMES))
         classes = {key: marker(log, key.upper(), r"None|Some\(Performance\)|Some\(Efficiency\)") for key in ("source_class", "target_class")}
-        if (classes["source_class"] == classes["target_class"]) != (status == "matched"):
-            raise ValueError("import admission outcome does not match the retained host core classes")
-        return {"import": status, **classes, "observation": marker(log, "OBSERVATION", r"X3_RESULT(?: [0-9a-f]{16}){7} ?") if status == "matched" else None, "oracles": execution_oracles(log) if status == "matched" else None}
+        vendors = {key: marker(log, key.upper(), "|".join(VENDORS)) for key in ("source_vendor", "target_vendor")}
+        if vendors["source_vendor"] != vendors["target_vendor"]:
+            admitted = "refused-host-vendor-unchanged"
+        elif classes["source_class"] != classes["target_class"]:
+            admitted = "refused-host-core-class-unchanged"
+        else:
+            admitted = "matched"
+        if status != admitted:
+            raise ValueError("import admission outcome does not match the retained host CPU vendors and core classes")
+        return {"import": status, **classes, **vendors, "observation": marker(log, "OBSERVATION", r"X3_RESULT(?: [0-9a-f]{16}){7} ?") if status == "matched" else None, "oracles": execution_oracles(log) if status == "matched" else None}
     observed = marker(log, "OBSERVATION", r"X3_RESULT(?: [0-9a-f]{16}){7} ?")
     if observed.split()[1:5] != ["3cde4754b47ec325", "3141592653589793", "2384626433832795", "400921fb54442d18"]:
         raise ValueError("bounded O2 conformance golden mismatch")
@@ -168,15 +180,17 @@ def checked_receipt(path, artifact, kind):
     Q.fields(record, "version cell artifact kind host log_sha256 evidence cut")
     Q.fields(record["host"], "instance_id hostname kernel vendor cpuinfo")
     Q.host_instance_id(record["host"]["instance_id"])
-    if record["host"]["vendor"] not in ("GenuineIntel", "AuthenticAMD"):
+    if record["host"]["vendor"] not in VENDORS:
         raise ValueError("unknown x86 host vendor")
     if set(re.findall(r"^vendor_id\s*:\s*(\S+)", record["host"]["cpuinfo"], re.MULTILINE)) != {record["host"]["vendor"]}:
         raise ValueError("receipt vendor does not match retained CPU inventory")
-    if record["version"] != 3 or record["cell"] != cell() or record["artifact"] != artifact or record["kind"] != kind:
+    if record["version"] != VERSION or record["cell"] != cell() or record["artifact"] != artifact or record["kind"] != kind:
         raise ValueError("mismatched Linux continuation receipt")
     log = path.parent / "execution.log"
     if Q.digest(log) != record["log_sha256"] or evidence(log.read_text(), kind) != record["evidence"]:
         raise ValueError("receipt does not match retained execution log")
+    if kind == "import" and record["evidence"]["target_vendor"] != record["host"]["vendor"]:
+        raise ValueError("import target vendor does not match retained CPU inventory")
     Q.fields(record["cut"], " ".join(CUT_FILES))
     if any(not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value) for value in record["cut"].values()):
         raise ValueError("invalid snapshot identities")
@@ -203,6 +217,23 @@ def checked_receipt(path, artifact, kind):
     return record
 
 
+def host_summary(cpuinfo):
+    first = lambda key: (re.findall(rf"^{key}\s*:\s*(.*)$", cpuinfo, re.MULTILINE) or ["unknown"])[0]
+    return (f"X3 host: {first('vendor_id')} {first('model name')} family {first('cpu family')} "
+            f"model {first('model')} stepping {first('stepping')} microcode {first('microcode')} "
+            f"kernel {platform.release()}")
+
+
+def execute(command, environment, log, tail=40):
+    try:
+        with log.open("w") as stream:
+            subprocess.run(command, env=environment, stdout=stream, stderr=subprocess.STDOUT, timeout=1800, check=True)
+    except subprocess.SubprocessError:
+        lines = log.read_text(errors="replace").splitlines()[-tail:] if log.exists() else []
+        print("\n".join([f"Last {len(lines)} lines of {log}:", *lines]), file=sys.stderr, flush=True)
+        raise
+
+
 def run(directory, output, host_id_file, exported=None):
     artifact = identity(directory)
     if platform.system() != "Linux" or platform.machine() != "x86_64":
@@ -219,45 +250,58 @@ def run(directory, output, host_id_file, exported=None):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("X3_")}
     environment["X3_ARTIFACTS"] = str(directory.resolve())
     environment["X3_IMPORT" if exported else "X3_EXPORT"] = str((exported / "cut" if exported else output / "cut").resolve())
-    with (output / "execution.log").open("w") as log:
-        subprocess.run([str(executable.resolve()), TEST, "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-                       env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=1800, check=True)
     log = output / "execution.log"
-    Q.write(output / "receipt.json", {"version": 3, "cell": cell(), "artifact": artifact, "kind": kind,
+    print(host_summary(cpuinfo), flush=True)
+    execute([str(executable.resolve()), TEST, "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+            environment, log)
+    Q.write(output / "receipt.json", {"version": VERSION, "cell": cell(), "artifact": artifact, "kind": kind,
         "host": {"instance_id": Q.host_instance_id(host_id_file.read_text().strip()), "hostname": platform.node(),
                  "kernel": platform.release(), "vendor": vendors.pop(), "cpuinfo": cpuinfo},
         "log_sha256": Q.digest(log), "evidence": evidence(log.read_text(), kind),
         "cut": prior["cut"] if prior else hashes(output / "cut", CUT_FILES)})
 
 
+class Inconclusive(ValueError):
+    pass
+
+
 def compare(directory, exported, receipts, output):
-    verdict = {"version": 3, "cell": None, "outcome": "inconclusive", "imports": []}
+    verdict = {"version": VERSION, "cell": None, "outcome": "failed", "imports": []}
     try:
         verdict["cell"] = cell()
         artifact = identity(directory)
         original = checked_receipt(exported, artifact, "local")
         source_class = (exported.parent / "cut/host-class.txt").read_text()
+        source_vendor = original["host"]["vendor"]
         seen = {original["host"]["instance_id"]}
-        cross_vendor = False
+        same_vendor_matches = 0
         for path in receipts:
             imported = checked_receipt(path, artifact, "import")
-            host = imported["host"]
+            host, evidence = imported["host"], imported["evidence"]
             if host["instance_id"] in seen or imported["cut"] != original["cut"]:
                 raise ValueError("duplicate host or substituted snapshot")
             seen.add(host["instance_id"])
-            status = imported["evidence"]["import"]
-            if imported["evidence"]["source_class"] != source_class:
+            status = evidence["import"]
+            if evidence["source_class"] != source_class:
                 raise ValueError("import source class differs from retained snapshot source")
-            if status == "matched" and imported["evidence"]["observation"] != original["evidence"]["observation"]:
+            if evidence["source_vendor"] != source_vendor:
+                raise ValueError("import source vendor differs from the exporting host")
+            if (host["vendor"] != source_vendor) != (status == "refused-host-vendor-unchanged"):
+                raise ValueError("cross-vendor import did not end in the host CPU vendor refusal")
+            if status == "matched" and evidence["observation"] != original["evidence"]["observation"]:
                 verdict["outcome"] = "diverged"
                 raise ValueError("cross-host guest observation contradiction")
-            if status == "matched" and imported["evidence"]["oracles"] != original["evidence"]["oracles"]:
+            if status == "matched" and evidence["oracles"] != original["evidence"]["oracles"]:
                 verdict["outcome"] = "diverged"
                 raise ValueError("cross-host whole-state/history contradiction")
-            cross_vendor |= host["vendor"] != original["host"]["vendor"] and status == "matched"
+            same_vendor_matches += status == "matched"
             verdict["imports"].append({"host": host, "outcome": status})
-        if len(receipts) < cell()["minimum_import_hosts"] or not cross_vendor:
-            raise ValueError("missing supported cross-vendor import or required distinct hosts")
+        if len(receipts) < verdict["cell"]["minimum_import_hosts"]:
+            raise ValueError("fewer distinct import hosts than the registry requires")
+        required = verdict["cell"]["minimum_same_vendor_matches"]
+        if same_vendor_matches < required:
+            verdict["outcome"] = "inconclusive"
+            raise Inconclusive(f"{same_vendor_matches} same-vendor imports matched; {required} required")
         verdict.update(outcome="matched", artifact=artifact, exporter=original["host"], cut=original["cut"])
     except (ValueError, OSError) as error:
         verdict["reason"] = str(error)
@@ -293,6 +337,9 @@ def main():
             run(args.directory, args.output, args.host_id_file, args.import_from)
         else:
             compare(args.directory, args.exported, args.receipts, args.output)
+    except Inconclusive as error:
+        print(f"Linux continuation qualification inconclusive: {error}", file=sys.stderr)
+        return 2
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Linux continuation qualification refused: {error}", file=sys.stderr)
         return 1

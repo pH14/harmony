@@ -217,6 +217,9 @@ pub(crate) fn vcpu_state_from(s: &VmState) -> vmm_backend::VcpuState {
         xsave_restore_bv: s.xsave_restore_bv,
         nested_state: s.nested_state.clone(),
         host_core_class: None,
+        host_cpu_vendor: s
+            .host_cpu_vendor
+            .map(vmm_backend::HostCpuVendor::from_bytes),
     }
 }
 
@@ -231,6 +234,7 @@ pub(crate) fn fill_vcpu_state(out: &mut VmState, s: &vmm_backend::VcpuState) {
     out.xsave = XsaveImage(s.xsave.clone());
     out.xsave_restore_bv = s.xsave_restore_bv;
     out.nested_state = s.nested_state.clone();
+    out.host_cpu_vendor = s.host_cpu_vendor.map(vmm_backend::HostCpuVendor::bytes);
     out.timers = TimerQueueState::default();
 }
 
@@ -898,6 +902,7 @@ mod tests {
             xsave_restore_bv: None,
             nested_state: None,
             host_core_class: None,
+            host_cpu_vendor: Some(vmm_backend::HostCpuVendor::Amd),
         }
     }
 
@@ -908,6 +913,27 @@ mod tests {
         fill_vcpu_state(&mut s, &original);
         let back = vcpu_state_from(&s);
         assert_eq!(back, original);
+    }
+
+    #[test]
+    fn host_cpu_vendor_round_trips_through_vm_state() {
+        for vendor in [
+            None,
+            Some(vmm_backend::HostCpuVendor::Intel),
+            Some(vmm_backend::HostCpuVendor::Amd),
+            Some(vmm_backend::HostCpuVendor::Other(*b"HygonGenuine")),
+        ] {
+            let mut original = sample_vcpu();
+            original.host_cpu_vendor = vendor;
+            let mut s = VmState::default();
+            fill_vcpu_state(&mut s, &original);
+            assert_eq!(
+                s.host_cpu_vendor,
+                vendor.map(vmm_backend::HostCpuVendor::bytes)
+            );
+            let decoded = VmState::decode(&s.encode().unwrap()).unwrap();
+            assert_eq!(vcpu_state_from(&decoded), original);
+        }
     }
 
     #[test]

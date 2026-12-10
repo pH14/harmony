@@ -238,9 +238,12 @@ Every job declares a trigger class.
   The `Disk Fail Once` job has a 30-minute exception for building the paired
   CLI and the test image before its guest replays.
   The selected `snapshot-store` Miri check has a 45-minute exception for the
-  Store's full resident-verification suite. The selected `vmm-backend` and
-  `consonance-client` Miri checks retain 30-minute exceptions for interpreted
-  snapshot/register-inventory coverage and client cache tests, respectively.
+  Store's full resident-verification suite. The selected `vmm-backend`,
+  `consonance-client` and `vm-state` Miri checks retain 30-minute exceptions
+  for interpreted snapshot/register-inventory coverage, client cache tests and
+  the VM state codec's property tests, respectively. The codec's three
+  interpreted property suites take about 12 minutes together and reached the
+  15-minute limit once the x86 state gained its host CPU vendor section.
   The Store retains its whole library selector, including promotion, fresh
   corruption checks and retained high-slot/recycled-storage fixtures; that
   coverage exceeded the 30-minute job budget. Every other Miri matrix target
@@ -485,13 +488,14 @@ standard-library admission or advisory CPU replay warnings.
 
 The hardware workflow's Linux composed continuation jobs retain one static
 executable and its exact kernel/initramfs, export a completed Linux cut, and
-run fresh imports on six distinct runner instances. The required aggregate
+run fresh imports on ten distinct runner instances. The required aggregate
 checks local uninterrupted/capture/fresh/reused controls, READY/DONE/terminal whole-VMM
 hashes, composed portable-snapshot histories, bounded RAM/SIMD/x87 goldens and
 two-seed sensitivity with equal positive work and exact guest termination. It
-retains independent timer/entropy observations and requires a successful Intel/AMD
-host-pair import. Documented admission refusals remain explicit evidence and
-cannot satisfy that supported migration requirement. The bounded registry,
+retains independent timer/entropy observations, requires at least one matched
+import on another host of the exporter's CPU vendor, and requires every import
+on the other vendor to end in the exact CPU-vendor refusal. A draw with no
+matched same-vendor import is reported as inconclusive and fails the job. The bounded registry,
 commands and exclusions are in
 [`scripts/qualification/README.md`](../scripts/qualification/README.md#composed-linux-continuation).
 

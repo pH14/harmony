@@ -2901,9 +2901,25 @@ mod tests {
     }
 
     fn server(fork_exits: Vec<Exit<X86>>) -> ControlServer<MockBackend> {
-        let live = vmm_at_sync(vec![Exit::Common(CommonExit::Idle)], 500, 0xBA5E);
+        server_on(None, fork_exits)
+    }
+
+    fn server_on(
+        vendor: Option<vmm_backend::HostCpuVendor>,
+        fork_exits: Vec<Exit<X86>>,
+    ) -> ControlServer<MockBackend> {
+        let backend = move |m: MockBackend| match vendor {
+            Some(vendor) => m.with_host_cpu_vendor(vendor),
+            None => m,
+        };
+        let live = vmm_at_sync_from(
+            backend(MockBackend::new()),
+            vec![Exit::Common(CommonExit::Idle)],
+            500,
+            0xBA5E,
+        );
         let factory = Box::new(move || {
-            let mut m = MockBackend::with_exits(fork_exits.clone());
+            let mut m = backend(MockBackend::with_exits(fork_exits.clone()));
             m.set_policy(&X86Policy {
                 cpuid: vmm_backend::CpuidModel::default(),
                 msr_filter: vmm_backend::MsrFilter::default(),
@@ -9760,6 +9776,50 @@ mod tests {
         assert_eq!(hash(&mut cold), before);
         assert_eq!(cold.schedule, source.schedule);
         assert_eq!(cold.schedule.len(), 128);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "portable import allocates snapshot-store mappings")]
+    fn portable_import_refuses_a_different_cpu_vendor_before_minting() {
+        use vmm_backend::HostCpuVendor::{Amd, Intel};
+        let mut source = server_on(Some(Intel), vec![Exit::Common(CommonExit::Idle)]);
+        hello(&mut source);
+        let before = hash(&mut source);
+        let cut = snap(&mut source);
+        let mut artifact = Vec::new();
+        source.export_portable_snapshot(cut, &mut artifact).unwrap();
+
+        let mut same = server_on(Some(Intel), vec![Exit::Common(CommonExit::Idle)]);
+        hello(&mut same);
+        let imported = same.import_portable_snapshot(artifact.as_slice()).unwrap();
+        assert_eq!(
+            same.handle(&Request::Replay(imported.id)).unwrap(),
+            Ok(Reply::Unit)
+        );
+        assert_eq!(hash(&mut same), before);
+
+        let mut other = server_on(Some(Amd), vec![Exit::Common(CommonExit::Idle)]);
+        hello(&mut other);
+        let base = snap(&mut other);
+        let stats = other.snapshot_store_stats();
+        let other_hash = hash(&mut other);
+        assert!(matches!(
+            other.import_portable_snapshot(artifact.as_slice()),
+            Err(PortableSnapshotError::Snapshot(
+                crate::snapshot::SnapshotError::HostCpuVendorMismatch {
+                    saved: Some(Intel),
+                    current: Some(Amd),
+                }
+            ))
+        ));
+        assert_eq!(other.snapshot_store_stats(), stats);
+        assert_eq!(other.latest_snapshot(), Some(base));
+        assert_eq!(hash(&mut other), other_hash);
+        assert_eq!(
+            other.handle(&Request::Replay(base)).unwrap(),
+            Ok(Reply::Unit)
+        );
+        assert_eq!(hash(&mut other), other_hash);
     }
 
     #[test]
