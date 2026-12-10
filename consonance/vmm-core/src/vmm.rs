@@ -1886,12 +1886,6 @@ where
         }
     }
 
-    pub fn pvclock_clear_refreshes(&mut self) {
-        if let Some(pv) = self.pvclock.as_mut() {
-            pv.refreshes.clear();
-        }
-    }
-
     pub fn pvclock_refreshes(&self) -> &[(u64, u64)] {
         self.pvclock
             .as_ref()
@@ -10177,8 +10171,6 @@ mod tests {
         assert_ne!(f.seq, seq_before);
 
         assert_eq!(vmm.pvclock_refreshes(), &[(2, 9), (3, 11)]);
-        vmm.pvclock_clear_refreshes();
-        assert!(vmm.pvclock_refreshes().is_empty());
     }
 
     #[test]
