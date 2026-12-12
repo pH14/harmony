@@ -236,4 +236,20 @@ jq -e '.finding == null and .reproducer == null and .execution_status == "infra_
     and .oracle == "fail: infra-failure (CLI exit 23)"' \
     "${work}/reports/pgcic.search/panel-status.json" >/dev/null
 
+: >"${work}/empty-report.json"
+if (
+    cd "${work}"
+    export CASE_DIR=case CASE_ID=pgcic SOFTWARE_NAME=PostgreSQL
+    export WORKLOAD_VERSION=14.3 IMAGE_PREFIX=pgcic RAM_MIB=128
+    export SEED=1 EXECUTIONS=2 WALL_MINUTES=1
+    export ORACLE_ASSERTION=case-assertion ORACLE_EVIDENCE=case-evidence KNOBS=
+    export FAKE_REPORT="${work}/empty-report.json" FAKE_SUMMARY="${work}/summary.json"
+    export FAKE_EXIT_STATUS=2 GITHUB_STEP_SUMMARY="${work}/summary.md"
+    "${here}/historical-search.sh"
+) 2>"${work}/stderr.txt"; then
+    printf 'FAIL search accepted a missing report\n'
+    exit 1
+fi
+grep -Fxq 'historical-search: fail: infra-failure (no report; CLI exit 2)' "${work}/stderr.txt"
+
 printf 'historical search status checks passed\n'
