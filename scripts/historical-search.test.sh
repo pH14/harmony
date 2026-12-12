@@ -75,7 +75,9 @@ run_search() {
     )
 }
 
-run_search
+run_search 0 "${work}/summary.json" 2>"${work}/stderr.txt"
+grep -Fxq 'historical-search: pass (execution complete; CLI exit 0; watchdog cutoffs 0; execution failures 0)' \
+    "${work}/stderr.txt"
 jq -e '.watchdog_cutoffs == 0 and .cli_exit_status == 0 and .workers == 2 and
        .execution_failures == 0 and .oracle == "pass" and
        .finding == 1 and (.reproducer | endswith("/bug-1.json")) and
@@ -137,10 +139,12 @@ if (
     export FAKE_REPORT="${work}/failure-report.json" FAKE_SUMMARY="${work}/failure-summary.json"
     export FAKE_EXIT_STATUS=0 GITHUB_STEP_SUMMARY="${work}/summary.md"
     "${here}/historical-search.sh"
-); then
+) 2>"${work}/stderr.txt"; then
     printf 'FAIL search accepted an injected execution failure\n'
     exit 1
 fi
+grep -Fxq 'historical-search: fail: infra-failure (watchdog cutoffs 0; execution failures 1) (execution infra_failure; CLI exit 0; watchdog cutoffs 0; execution failures 1)' \
+    "${work}/stderr.txt"
 jq -e '.watchdog_cutoffs == 0 and .execution_failures == 1 and
        .cli_exit_status == 0 and .execution_status == "infra_failure" and
        (.oracle | startswith("fail: infra-failure"))' \
@@ -155,10 +159,12 @@ if (
     export FAKE_REPORT="${work}/miss-report.json" FAKE_SUMMARY="${work}/summary.json"
     export FAKE_EXIT_STATUS=0 GITHUB_STEP_SUMMARY="${work}/summary.md"
     "${here}/historical-search.sh"
-); then
+) 2>"${work}/stderr.txt"; then
     printf 'FAIL search reported a miss as success\n'
     exit 1
 fi
+grep -Fxq 'historical-search: fail: search-miss (execution complete; CLI exit 0; watchdog cutoffs 0; execution failures 0)' \
+    "${work}/stderr.txt"
 jq -e '.oracle == "fail: search-miss" and .execution_status == "complete"
     and .finding == null and .reproducer == null' \
     "${work}/reports/pgcic.search/panel-status.json" >/dev/null

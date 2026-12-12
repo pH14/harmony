@@ -250,4 +250,5 @@ jq -n \
     fi
 } >>"${summary}"
 
+echo "historical-search: ${outcome} (execution ${execution_status}; CLI exit ${status}; watchdog cutoffs ${watchdog_cutoffs}; execution failures ${execution_failures})" >&2
 exit "${verdict}"
