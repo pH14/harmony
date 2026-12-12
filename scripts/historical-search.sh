@@ -69,6 +69,7 @@ if [[ ! -s "${report}" ]]; then
         echo "| CLI exit status | ${status} |"
         echo "| report | missing |"
     } >>"${summary}"
+    echo "historical-search: fail: infra-failure (no report; CLI exit ${status})" >&2
     exit 1
 fi
 
@@ -250,4 +251,5 @@ jq -n \
     fi
 } >>"${summary}"
 
+echo "historical-search: ${outcome} (execution ${execution_status}; CLI exit ${status}; watchdog cutoffs ${watchdog_cutoffs}; execution failures ${execution_failures})" >&2
 exit "${verdict}"
