@@ -130,23 +130,8 @@ impl BillboardLayoutV2 {
     }
 
     #[must_use]
-    pub const fn work_ram_offset(&self) -> usize {
-        V2_WORK_RAM_OFFSET
-    }
-
-    #[must_use]
-    pub const fn work_ram_ring_len(&self) -> usize {
-        V2_WORK_RAM_RING_LEN
-    }
-
-    #[must_use]
     pub const fn save_ram_offset(&self) -> usize {
         V2_SAVE_RAM_OFFSET
-    }
-
-    #[must_use]
-    pub const fn save_ram_len(&self) -> usize {
-        V2_SAVE_RAM_LEN
     }
 
     #[must_use]
@@ -184,13 +169,6 @@ impl BillboardLayoutV2 {
         buf[24..28].copy_from_slice(&(V2_SAVE_RAM_OFFSET as u32).to_le_bytes());
         buf[28..32].copy_from_slice(&(V2_SAVE_RAM_LEN as u32).to_le_bytes());
         Ok(())
-    }
-
-    pub fn work_ram_ring_mut<'a>(&self, buf: &'a mut [u8]) -> &'a mut [u8] {
-        let len = buf.len();
-        let start = V2_WORK_RAM_OFFSET;
-        let end = start + V2_WORK_RAM_RING_LEN;
-        &mut buf[start.min(len)..end.min(len)]
     }
 
     pub fn work_ram_slot_mut<'a>(&self, buf: &'a mut [u8], slot: usize) -> &'a mut [u8] {
@@ -324,10 +302,7 @@ mod tests {
     #[test]
     fn v2_header_and_regions_are_fixed_and_bounded() {
         let layout = BillboardLayoutV2::new(64).unwrap();
-        assert_eq!(layout.work_ram_offset(), V2_HEADER_LEN);
-        assert_eq!(layout.work_ram_ring_len(), 120 * WORK_RAM_LEN);
         assert_eq!(layout.save_ram_offset(), V2_HEADER_LEN + 120 * WORK_RAM_LEN);
-        assert_eq!(layout.save_ram_len(), V2_SAVE_RAM_LEN);
         assert_eq!(
             layout.savestate_offset(),
             layout.save_ram_offset() + V2_SAVE_RAM_LEN
@@ -363,7 +338,7 @@ mod tests {
         assert!(layout.work_ram_slot_mut(&mut buf, 120).is_empty());
 
         let mut tiny = vec![0_u8; V2_HEADER_LEN + 3];
-        assert_eq!(layout.work_ram_ring_mut(&mut tiny).len(), 3);
+        assert_eq!(layout.work_ram_slot_mut(&mut tiny, 0).len(), 3);
         assert!(layout.save_ram_mut(&mut tiny).is_empty());
         assert!(layout.savestate_mut(&mut tiny).is_empty());
     }
