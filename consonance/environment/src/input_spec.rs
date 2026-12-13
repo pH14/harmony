@@ -341,11 +341,6 @@ impl InputSpec {
         }
         out
     }
-    pub fn try_encode(&self) -> Result<Vec<u8>, ChannelError> {
-        let bytes = self.encode();
-        Self::decode(&bytes)?;
-        Ok(bytes)
-    }
     pub fn try_encode_reproducer(&self) -> Result<Vec<u8>, ChannelError> {
         let bytes = self.encode();
         Self::decode_reproducer(&bytes)?;
@@ -827,10 +822,7 @@ mod tests {
         );
         spec.set_payloads(Some(vec![vec![1, 2]]));
         assert_eq!(spec.payloads(), Some(&[vec![1, 2]][..]));
-        assert_eq!(
-            InputSpec::decode(&spec.try_encode().unwrap()).unwrap(),
-            spec
-        );
+        assert_eq!(InputSpec::decode(&spec.encode()).unwrap(), spec);
     }
 
     #[test]
@@ -883,7 +875,10 @@ mod tests {
             Err(ChannelError::TooLarge)
         );
         assert_eq!(spec.answers().get(&key), Some(&answer));
-        assert_eq!(spec.try_encode(), Err(ChannelError::TooLarge));
+        assert_eq!(
+            InputSpec::decode(&spec.encode()),
+            Err(ChannelError::TooLarge)
+        );
     }
 
     #[test]
@@ -892,7 +887,7 @@ mod tests {
         spec.set_payloads(Some(vec![vec![]]));
         let overhead = spec.encode().len();
         spec.set_payloads(Some(vec![vec![5; MAX_CHANNEL_BYTES - overhead]]));
-        let bytes = spec.try_encode().unwrap();
+        let bytes = spec.encode();
         assert_eq!(bytes.len(), MAX_CHANNEL_BYTES);
         assert_eq!(InputSpec::decode(&bytes).unwrap(), spec);
         let mut oversized = bytes.clone();

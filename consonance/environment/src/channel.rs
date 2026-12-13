@@ -2,7 +2,6 @@
 
 use std::{
     any::Any,
-    collections::BTreeMap,
     fmt,
     sync::{
         Arc,
@@ -217,7 +216,7 @@ pub enum ServiceResponse {
     External,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Effect {
     WriteMemory { gpa: u64, bytes: Vec<u8> },
     XorMemory { gpa: u64, bytes: Vec<u8> },
@@ -265,31 +264,6 @@ impl Effect {
         };
         reader.finish()?;
         Ok(effect)
-    }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct EffectSchedule {
-    effects: BTreeMap<Moment, Vec<Effect>>,
-}
-
-impl EffectSchedule {
-    pub fn insert(&mut self, moment: Moment, effect: Effect) {
-        let effects = self.effects.entry(moment).or_default();
-        effects.push(effect);
-        effects.sort();
-        effects.dedup();
-    }
-
-    #[must_use]
-    pub fn at(&self, moment: Moment) -> &[Effect] {
-        self.effects.get(&moment).map_or(&[], Vec::as_slice)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (Moment, &[Effect])> {
-        self.effects
-            .iter()
-            .map(|(moment, effects)| (*moment, effects.as_slice()))
     }
 }
 
@@ -909,10 +883,6 @@ impl<H: ServiceHandler> RecordedEnv<H> {
         self.record_service_request(moment, 0, 0, answer);
     }
 
-    pub fn record_request(&mut self, moment: Moment, request_id: u64, answer: Answer) {
-        self.record_service_request(moment, 0, request_id, answer);
-    }
-
     pub fn record_service_request(
         &mut self,
         moment: Moment,
@@ -1189,13 +1159,6 @@ impl RecordedEnv<NominalHandler> {
     pub fn nominal(seed: u64) -> Self {
         Self::new(seed, NominalHandler)
     }
-}
-
-pub fn restore_handler<F: ServiceHandlerFactory>(
-    snapshot: &HandlerSnapshot,
-    factory: &F,
-) -> Result<F::Handler, ChannelError> {
-    snapshot.restore(factory)
 }
 
 fn normalize_seed(seed: u64) -> u64 {
@@ -1955,7 +1918,7 @@ mod tests {
             restored.decide(&question).unwrap(),
             ServiceResponse::Answered(Answer::data(vec![2, 0, 0, 0, 0, 0, 0, 0]).unwrap())
         );
-        let handler = restore_handler(&decoded.handler, &Factory).unwrap();
+        let handler = decoded.handler.restore(&Factory).unwrap();
         assert_eq!(handler.counter, 1);
     }
 
@@ -2061,17 +2024,6 @@ mod tests {
     }
 
     #[test]
-    fn mechanical_effect_schedule_is_canonical_and_fault_agnostic() {
-        let mut schedule = EffectSchedule::default();
-        let write = Effect::write_memory(0x10, vec![1]).unwrap();
-        let xor = Effect::xor_memory(0x10, vec![1]).unwrap();
-        schedule.insert(7, xor.clone());
-        schedule.insert(7, write.clone());
-        schedule.insert(7, xor.clone());
-        assert_eq!(schedule.at(7), &[write, xor]);
-    }
-
-    #[test]
     fn request_identity_keeps_same_moment_overrides_distinct() {
         let mut env = RecordedEnv::new(1, Handler { counter: 0 });
         env.record_service_request(4, 7, 11, Answer::Data(vec![7]));
@@ -2117,13 +2069,13 @@ mod tests {
     fn aggregate_snapshot_limit_matches_decoder_for_responses_and_payloads() {
         let mut env = RecordedEnv::nominal(17);
         for id in 0..7 {
-            env.record_request(id, id, Answer::Data(vec![1; MAX_CHANNEL_BYTES]));
+            env.record_service_request(id, 0, id, Answer::Data(vec![1; MAX_CHANNEL_BYTES]));
         }
         let state = env.snapshot_state().unwrap();
         let bytes = state.encode();
         assert_eq!(state.encoded_len(), bytes.len());
         assert_eq!(RecordedState::decode(&bytes).unwrap(), state);
-        env.record_request(7, 7, Answer::Data(vec![1; MAX_CHANNEL_BYTES]));
+        env.record_service_request(7, 0, 7, Answer::Data(vec![1; MAX_CHANNEL_BYTES]));
         assert_eq!(env.snapshot_state(), Err(ChannelError::TooLarge));
 
         let mut env = RecordedEnv::nominal(17);
@@ -2333,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn effects_and_schedule_round_trip_all_variants() {
+    fn effects_round_trip_all_variants() {
         let effects = [
             Effect::write_memory(0x1000, vec![1, 2]).unwrap(),
             Effect::xor_memory(0x2000, vec![3, 4]).unwrap(),
@@ -2349,17 +2301,6 @@ mod tests {
         assert_eq!(
             Effect::xor_memory(0, vec![0; MAX_CHANNEL_BYTES + 1]),
             Err(ChannelError::TooLarge)
-        );
-        let mut schedule = EffectSchedule::default();
-        schedule.insert(9, effects[2].clone());
-        schedule.insert(3, effects[0].clone());
-        schedule.insert(9, effects[1].clone());
-        assert_eq!(
-            schedule.iter().collect::<Vec<_>>(),
-            vec![
-                (3, &[effects[0].clone()][..]),
-                (9, &[effects[2].clone(), effects[1].clone()][..])
-            ]
         );
     }
 
@@ -2458,7 +2399,7 @@ mod tests {
     fn records_and_reseeds_change_the_selected_decision_stream() {
         let mut env = RecordedEnv::new(1, Handler { counter: 0 });
         env.record(4, Answer::Data(vec![3]));
-        env.record_request(4, 9, Answer::Data(vec![4]));
+        env.record_service_request(4, 0, 9, Answer::Data(vec![4]));
         env.set_moment(4);
         assert_eq!(
             env.decide(&Question::new(0, vec![]).unwrap()),
