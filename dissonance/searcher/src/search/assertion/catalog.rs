@@ -461,11 +461,6 @@ impl Catalog {
         Ok(self)
     }
 
-    pub fn reindex(self) -> Result<Self, Box<dyn Error>> {
-        let choices = self.choices;
-        Self::index(self.signals, self.declarations)?.with_choices(choices)
-    }
-
     #[must_use]
     pub fn choices(&self) -> &[ChoiceSite] {
         &self.choices
