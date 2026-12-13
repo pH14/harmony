@@ -23,11 +23,14 @@ may use several machine instances or sessions.
 
 ## Campaign loop
 
-A campaign starts from one of three origins:
+A campaign starts from one of these origins:
 
 - genesis, with the workload's empty input;
 - a snapshot root supplied by an evaluator;
-- a prior archive whose retained tree becomes the new population.
+- a prior archive whose retained tree becomes the new population;
+- a whole-search checkpoint that is resumed;
+- saved states from an earlier checkpoint;
+- a recorded tape and its root.
 
 For each job, the coordinator:
 
