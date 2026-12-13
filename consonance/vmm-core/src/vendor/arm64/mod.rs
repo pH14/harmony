@@ -648,7 +648,11 @@ impl Vendor for Arm64 {
         })
     }
 
-    fn project_logical_snapshot(snapshot: &mut Arm64VmState, vcpu: &Arm64VcpuState) {
+    fn project_logical_snapshot<B: Backend<A = Self>>(
+        _vmm: &Vmm<B>,
+        snapshot: &mut Arm64VmState,
+        vcpu: &Arm64VcpuState,
+    ) {
         records::fill_vcpu_state(snapshot, vcpu);
     }
 

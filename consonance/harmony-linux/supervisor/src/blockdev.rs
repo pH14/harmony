@@ -17,6 +17,7 @@ use crate::disk::{
     Folded, LogEntry, LogError, Memory, Plan, RAM_DEVICE_BYTES, RAM_DEVICES_PER_DISK, SECTOR_BYTES,
     Sectors, dm,
 };
+use crate::kernel_log::KernelLog;
 
 const RAM_MAJOR: u32 = 1;
 const MAPPER_CONTROL: &str = "/dev/mapper/control";
@@ -219,6 +220,7 @@ struct Mapper {
 struct Mapped {
     path: PathBuf,
     device: String,
+    kernel_name: String,
 }
 
 impl Mapper {
@@ -277,6 +279,7 @@ impl Mapper {
         Ok(Mapped {
             path,
             device: format!("{major}:{minor}"),
+            kernel_name: format!("dm-{minor}"),
         })
     }
 
@@ -371,6 +374,7 @@ struct Disk {
     generation: u64,
     mode: DiskMode,
     log: String,
+    kernel_name: String,
     folded: Folded,
     folding: Option<JoinHandle<Result<Folded, String>>>,
     compacted: Vec<String>,
@@ -403,24 +407,29 @@ impl Disk {
         )?;
         self.log = log.device;
         let (target, params) = DiskMode::Normal.table(&self.log);
-        Ok(mapper
-            .create(&self.name(), self.sectors(), target, &params)?
-            .path)
+        let disk = mapper.create(&self.name(), self.sectors(), target, &params)?;
+        self.kernel_name = disk.kernel_name;
+        Ok(disk.path)
     }
 
     fn replace_table(
         &mut self,
         mapper: &Mapper,
+        kernel: &mut KernelLog,
         outgoing: DiskMode,
         unmounting: bool,
-        target: &str,
-        params: &str,
+        incoming: DiskMode,
     ) -> Result<(), String> {
         let name = self.name();
+        let (target, params) = incoming.table(&self.log);
         mapper.suspend(&name)?;
         let replaced = self
-            .report_outgoing(mapper, &name, outgoing, unmounting)
-            .and_then(|()| mapper.load(&name, self.sectors(), target, params));
+            .report_outgoing(mapper, kernel, &name, outgoing, unmounting)
+            .and_then(|()| mapper.load(&name, self.sectors(), target, &params))
+            .and_then(|()| match incoming {
+                DiskMode::FailOnce(_) => kernel.watch(self.spec.node, &self.kernel_name),
+                _ => Ok(()),
+            });
         let resumed = mapper.resume(&name);
         replaced.and(resumed)
     }
@@ -428,6 +437,7 @@ impl Disk {
     fn report_outgoing(
         &mut self,
         mapper: &Mapper,
+        kernel: &mut KernelLog,
         name: &str,
         outgoing: DiskMode,
         unmounting: bool,
@@ -438,25 +448,31 @@ impl Disk {
         let line = mapper.status(name)?;
         let status = FailOnceStatus::parse(&line)
             .ok_or_else(|| format!("{name}: harmony-once status {line:?}"))?;
+        let unwritten_extent = kernel.take(self.spec.node)?;
         self.reports.push(FailOnceReport {
             node: self.spec.node,
             failure,
             status,
             unmounted: unmounting,
+            unwritten_extent,
         });
         Ok(())
     }
 
-    fn apply_mode(&mut self, mapper: &Mapper, outgoing: DiskMode) -> Result<(), String> {
-        let (target, params) = self.mode.table(&self.log);
-        self.replace_table(mapper, outgoing, false, target, &params)
+    fn apply_mode(
+        &mut self,
+        mapper: &Mapper,
+        kernel: &mut KernelLog,
+        outgoing: DiskMode,
+    ) -> Result<(), String> {
+        self.replace_table(mapper, kernel, outgoing, false, self.mode)
     }
 
-    fn restore_mode(&mut self, mapper: &Mapper) -> Result<(), String> {
+    fn restore_mode(&mut self, mapper: &Mapper, kernel: &mut KernelLog) -> Result<(), String> {
         if self.mode == DiskMode::Normal {
             return Ok(());
         }
-        self.apply_mode(mapper, DiskMode::Normal)
+        self.apply_mode(mapper, kernel, DiskMode::Normal)
     }
 
     fn mount(&self, device: &Path) -> Result<(), String> {
@@ -577,13 +593,14 @@ impl Disk {
         mapper.resume(&log_name)
     }
 
-    fn cut(&mut self, mapper: &Mapper) -> Result<Vec<LogEntry>, String> {
+    fn cut(&mut self, mapper: &Mapper, kernel: &mut KernelLog) -> Result<Vec<LogEntry>, String> {
         let name = self.name();
         let log_name = self.log_name();
+        kernel.stop(self.spec.node)?;
         mapper.suspend(&log_name)?;
         self.finish_fold()?;
         self.retire_log(mapper, "error", "")?;
-        self.replace_table(mapper, self.mode, true, "error", "")?;
+        self.replace_table(mapper, kernel, self.mode, true, DiskMode::Error)?;
         rustix::mount::unmount(Path::new(&self.spec.path), UnmountFlags::DETACH)
             .map_err(|error| format!("unmount {}: {error}", self.spec.path))?;
         mapper.remove(&name)?;
@@ -685,6 +702,7 @@ impl Disk {
 
 pub struct Disks {
     mapper: Option<Mapper>,
+    kernel: Option<KernelLog>,
     disks: Vec<Disk>,
     uid: u32,
     gid: u32,
@@ -695,12 +713,14 @@ impl Disks {
         if specs.is_empty() {
             return Ok(Self {
                 mapper: None,
+                kernel: None,
                 disks: Vec::new(),
                 uid,
                 gid,
             });
         }
         let mapper = Mapper::open().map_err(|error| format!("{MAPPER_CONTROL}: {error}"))?;
+        let kernel = KernelLog::open()?;
         let mut disks = Vec::with_capacity(specs.len());
         for (index, spec) in specs.iter().enumerate() {
             let first = u32::try_from(index)
@@ -724,6 +744,7 @@ impl Disks {
                 generation: 0,
                 mode: DiskMode::Normal,
                 log: String::new(),
+                kernel_name: String::new(),
                 folded: Folded::default(),
                 folding: None,
                 compacted: Vec::new(),
@@ -735,40 +756,42 @@ impl Disks {
         }
         Ok(Self {
             mapper: Some(mapper),
+            kernel: Some(kernel),
             disks,
             uid,
             gid,
         })
     }
 
-    fn find(&mut self, node: u16) -> Option<(&Mapper, &mut Disk)> {
+    fn find(&mut self, node: u16) -> Option<(&Mapper, &mut KernelLog, &mut Disk)> {
         let mapper = self.mapper.as_ref()?;
+        let kernel = self.kernel.as_mut()?;
         let disk = self.disks.iter_mut().find(|disk| disk.spec.node == node)?;
-        Some((mapper, disk))
+        Some((mapper, kernel, disk))
     }
 
     pub fn power_loss(&mut self, node: u16, choice: u64) -> Result<Option<Plan>, String> {
-        let Some((mapper, disk)) = self.find(node) else {
+        let Some((mapper, kernel, disk)) = self.find(node) else {
             return Ok(None);
         };
-        let entries = disk.cut(mapper)?;
+        let entries = disk.cut(mapper, kernel)?;
         let plan = disk.folded.plan(&entries, disk::node_choice(choice, node));
         disk.rebuild(&plan, None)?;
         let device = disk.attach(mapper)?;
         disk.mount(&device)?;
-        disk.restore_mode(mapper)?;
+        disk.restore_mode(mapper, kernel)?;
         Ok(Some(plan))
     }
 
     pub fn corrupt(&mut self, node: u16, choice: u64) -> Result<Option<Corruption>, String> {
         let (uid, gid) = (self.uid, self.gid);
-        let Some((mapper, disk)) = self.find(node) else {
+        let Some((mapper, kernel, disk)) = self.find(node) else {
             return Ok(None);
         };
         if disk.mode == DiskMode::Normal {
             let _ = disk.sync();
         }
-        let entries = disk.cut(mapper)?;
+        let entries = disk.cut(mapper, kernel)?;
         let flip = disk
             .folded
             .corruption(&entries, disk::node_choice(choice, node));
@@ -781,12 +804,12 @@ impl Disks {
                 Some(error)
             }
         };
-        disk.restore_mode(mapper)?;
+        disk.restore_mode(mapper, kernel)?;
         Ok(Some(Corruption { flip, unmountable }))
     }
 
     pub fn failed(&mut self, node: u16, sync: Option<CloseSync>) -> Result<bool, String> {
-        let Some((_, disk)) = self.find(node) else {
+        let Some((_, _, disk)) = self.find(node) else {
             return Ok(false);
         };
         match sync {
@@ -808,24 +831,24 @@ impl Disks {
     }
 
     pub fn remount(&mut self, node: u16) -> Result<Option<Plan>, String> {
-        let Some((mapper, disk)) = self.find(node) else {
+        let Some((mapper, kernel, disk)) = self.find(node) else {
             return Ok(None);
         };
-        let entries = disk.cut(mapper)?;
+        let entries = disk.cut(mapper, kernel)?;
         let plan = disk.folded.plan_all(&entries);
         disk.rebuild(&plan, None)?;
         let device = disk.attach(mapper)?;
         disk.mount(&device)?;
-        disk.restore_mode(mapper)?;
+        disk.restore_mode(mapper, kernel)?;
         Ok(Some(plan))
     }
 
     pub fn set_mode(&mut self, node: u16, mode: DiskMode) -> Result<bool, String> {
-        let Some((mapper, disk)) = self.find(node) else {
+        let Some((mapper, kernel, disk)) = self.find(node) else {
             return Ok(false);
         };
         let outgoing = std::mem::replace(&mut disk.mode, mode);
-        disk.apply_mode(mapper, outgoing)?;
+        disk.apply_mode(mapper, kernel, outgoing)?;
         Ok(true)
     }
 
@@ -847,7 +870,7 @@ impl Disks {
     }
 
     pub fn release_stalled(&mut self, node: u16) -> Result<(), String> {
-        let Some((mapper, disk)) = self.find(node) else {
+        let Some((mapper, _, disk)) = self.find(node) else {
             return Ok(());
         };
         if !matches!(disk.mode, DiskMode::Stall { .. }) {

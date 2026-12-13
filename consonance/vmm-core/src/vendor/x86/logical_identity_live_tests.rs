@@ -367,6 +367,7 @@ fn public_snapshot_restore_rejects_a_different_host_core_class() {
 
     pin(p_cpu);
     let mut source = public_identity_vmm(false, 0, 3);
+    let source_hash = source.state_hash().unwrap();
     let captured = source.save_vm_state().unwrap();
     let encoded = captured.encode().unwrap();
     let decoded = vm_state::VmState::decode(&encoded).unwrap();
@@ -388,11 +389,18 @@ fn public_snapshot_restore_rejects_a_different_host_core_class() {
         Some(vmm_backend::HostCoreClass::Efficiency)
     );
     let before_hash = other_class.state_hash().unwrap();
+    assert_eq!(
+        before_hash, source_hash,
+        "the same guest must hash the same on either core class"
+    );
     let before_memory = other_class.guest_memory().to_vec();
     assert!(matches!(
         other_class.restore_snapshot(&memory, &decoded),
         Err(crate::vmm::VmmError::Snapshot(
-            crate::snapshot::SnapshotError::ContractMismatch
+            crate::snapshot::SnapshotError::HostCoreClassMismatch {
+                saved: Some(vmm_backend::HostCoreClass::Performance),
+                current: Some(vmm_backend::HostCoreClass::Efficiency),
+            }
         ))
     ));
     assert_eq!(other_class.state_hash().unwrap(), before_hash);

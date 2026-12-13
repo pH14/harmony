@@ -32,7 +32,7 @@ also have a `campaign` module with their `Workload` implementation.
 `MetroidGame<M>` and `NesWorkload<G, M, P>` are
 generic over the backend and build each target from a boxed factory, so the
 native workload and the browser demo share every trait implementation: the
-native one passes a QuickNES or Consonance factory, and `demos/twin-dragons`
+native one passes a QuickNES or Consonance factory, and `demos/arcade`
 passes one over the browser core. LZ4 snapshot packing is available on every
 target for that reason. `pack_quicknes_state` writes the marker `QNP2`, the
 state length, the length of the machine's `HQNESST3` header, that header

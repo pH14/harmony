@@ -495,6 +495,8 @@ pub fn recovery_record(violation: Option<(u64, u64)>) -> String {
 pub const FAIL_ONCE_WRITE_ASSERTION: &str = "disk: a fail-once window failed a plain write";
 pub const FAIL_ONCE_FLUSH_ASSERTION: &str = "disk: a fail-once window failed a flush";
 pub const FAIL_ONCE_EXIT_ASSERTION: &str = "disk: a node exited after a fail-once request failed";
+pub const UNWRITTEN_EXTENT_ASSERTION: &str =
+    "disk: a fail-once window left an unwritten extent the filesystem could not convert";
 
 #[must_use]
 pub fn fail_once_record(
@@ -525,6 +527,15 @@ pub fn fail_once_exit_record(node: u16, inside_window: bool) -> String {
         FAIL_ONCE_EXIT_ASSERTION,
         "fail-once exit",
         &format!(r#"{{"node":{node},"inside_window":{inside_window}}}"#),
+    )
+}
+
+#[must_use]
+pub fn unwritten_extent_record(node: u16) -> String {
+    sometimes_record(
+        UNWRITTEN_EXTENT_ASSERTION,
+        "fail-once kernel log",
+        &format!(r#"{{"node":{node}}}"#),
     )
 }
 
@@ -773,6 +784,25 @@ mod tests {
         )));
         assert!(record.contains(r#""details":{"node":1,"inside_window":true}}}"#));
         assert!(fail_once_exit_record(1, false).contains(r#""inside_window":false"#));
+    }
+
+    #[test]
+    fn an_unwritten_extent_record_is_a_passed_sometimes_naming_only_the_node() {
+        let record = unwritten_extent_record(3);
+        assert_eq!(record.matches('\n').count(), 1);
+        assert!(record.contains(r#""assert_type":"sometimes""#));
+        assert!(record.contains(r#""hit":true"#));
+        assert!(record.contains(r#""condition":true"#));
+        assert!(record.contains(r#""details":{"node":3}}}"#));
+        let id = UNWRITTEN_EXTENT_ASSERTION;
+        assert!(record.contains(&format!(r#""id":"{id}","message":"{id}""#)));
+        for other in [
+            FAIL_ONCE_WRITE_ASSERTION,
+            FAIL_ONCE_FLUSH_ASSERTION,
+            FAIL_ONCE_EXIT_ASSERTION,
+        ] {
+            assert_ne!(id, other);
+        }
     }
 
     #[test]

@@ -230,12 +230,14 @@ Every job declares a trigger class.
   `PostgreSQL CLI Package` and `Language CLI Tools` build the paired native
   frontend and static Consonance host once for their consumers, and
   `Language Image — <Language>` builds each language workload image. Their
-  consumers keep the 15-minute budget. `Twin Dragons Build` builds the browser
+  consumers keep the 15-minute budget. `Arcade Build` builds the browser
   runtime, static site and adapter checks for the browser jobs and is capped
   at 30 minutes. The separate `C Investigation` job has
   a 35-minute exception for its bounded branch and search continuation under
   sealed-host identity checks. The `Harness Kit` job has a 30-minute
   exception for building one instrumented target image from source.
+  The `Disk Fail Once` job has a 30-minute exception for building the paired
+  CLI and the test image before its guest replays.
   The selected `snapshot-store` Miri check has a 45-minute exception for the
   Store's full resident-verification suite. The selected `vmm-backend` and
   `consonance-client` Miri checks retain 30-minute exceptions for interpreted
@@ -606,6 +608,18 @@ target image from pinned source and runs `native.py --no-faults` against it
 for 30 seconds, which must report `clean` with a decided check over at least
 one operation and a workload driver that is still running.
 
+The OCI workflow's `Disk Fail Once` job runs when a change reaches
+`workloads/faults/`, `workloads/fault-policy/`, the supervisor,
+`consonance/harmony-linux/linux/`, `consonance/process-proto/`,
+`cli/src/adapters/faults/`, or the test image's two copied inputs
+`workloads/harness/image/go-env.sh` and
+`workloads/languages/reviewed/bookworm-x86_64.txt`, under the `harmony_faults`
+selection kind. It restores the exact x86-64 guest runtime,
+builds the paired CLI, pulls the two base images pinned by digest in the test's
+Dockerfile, and runs `workloads/faults/tests/disk-fail-once/run.sh` on the
+hosted runner's KVM. The job fails unless `check.py` prints `PASS`, and it
+uploads the report directory when it fails.
+
 ## Repository maintenance
 
 `Maintenance / Repository` runs `scripts/prune-branches.py` every day. It
@@ -787,15 +801,14 @@ and SDK archives carry SHA-256 sidecars. `harmony check` and `harmony prepare`
 fetch assets for the CLI version and host architecture into the user data
 cache; development builds can supply explicit runtime paths and `HARMONY_SDK_DIR`.
 
-The Twin Dragons browser lane (`Checks / Dissonance Workloads / Twin Dragons
-Browser`) owns the standalone `demos/twin-dragons/rust` adapter. It builds
-QuickNES into WebAssembly, fetches the pinned silent-effects Twin Dragons ROM
-through `workloads/nes/scripts/build-twin-dragons-rom.sh`, runs adapter
-checks, and uploads the static `twin-dragons-browser-dist` with corresponding
+The arcade browser lane (`Checks / Dissonance Workloads / Arcade Browser`)
+owns the standalone `demos/arcade/rust` adapter. It builds QuickNES into
+WebAssembly, fetches the pinned silent-effects Twin Dragons ROM through
+`workloads/nes/scripts/build-twin-dragons-rom.sh`, runs adapter checks, and uploads the static `arcade-browser-dist` with corresponding
 sources. Its two browser jobs reuse that build: `games` runs the per-game
 search and replay suites and `interface` runs the tour and interaction suites,
 so each stays within the 15-minute pull-request limit. Both verify exact
-selected-history replays and upload `twin-dragons-browser-evidence-<suite>`
+selected-history replays and upload `arcade-browser-evidence-<suite>`
 screenshots. The bounded browser check asserts
 liveness, authentic starts in all 3 levels, exact replay and rooted
 branching, and desktop/phone interactions rather than a specific seed’s game

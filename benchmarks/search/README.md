@@ -146,7 +146,7 @@ because their stream starts at the checkpoint.
 | --- | --- |
 | `qualification.json` | Four small cases: SMB, Mega Man 2, Metroid and STB. Full stream/checkpoint replay and twice-repeated witness replay; 500 executions per case. |
 | `ci.json` | Source-built STB through the common runner, with full small-campaign replay and a frame cap. No licensed commercial ROM is used. |
-| `nightly.json` | Scheduled/manual source-built capability panel: STB Easy/Fair/Hard across seeds 1–3. Long runs use bounded witness replay; STB Hard retains its distinct outcome semantics. |
+| `nightly.json` | Scheduled/manual source-built capability panel: STB Easy/Fair/Hard across seeds 1–3. Long runs use bounded witness replay. STB Hard must win on every seed within 8 million frames; its 400,000-execution ceiling sits above that work, because the doubling suffix makes an execution's length vary. |
 | `pilot.json` | Three exploratory seeds on SMB, Metal Man, Metroid new game and STB Hard. |
 | `alphabet-control.json` | The same development pilot origins and budgets with alphabet-only mutation. This exploratory panel does not require every case to solve. |
 | `metroid-long-horizon.json` | Metroid new game on three reused development seeds at 3 million executions, 4 workers and 8 GiB, with alphabet-only mutation. |

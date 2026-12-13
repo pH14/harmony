@@ -148,6 +148,7 @@ pub struct FailOnceReport {
     pub failure: DiskFailure,
     pub status: FailOnceStatus,
     pub unmounted: bool,
+    pub unwritten_extent: bool,
 }
 
 impl FailOnceReport {
@@ -158,11 +159,15 @@ impl FailOnceReport {
 
     #[must_use]
     pub fn describe(&self) -> String {
-        format!(
+        let mut text = format!(
             "node {} fail-once disk {}",
             self.node,
             self.status.describe(self.failure)
-        )
+        );
+        if self.unwritten_extent {
+            text.push_str("; the guest kernel could not convert an unwritten extent");
+        }
+        text
     }
 }
 
@@ -1444,11 +1449,12 @@ mod tests {
     #[test]
     fn a_fail_once_report_names_its_node_and_whether_a_request_failed() {
         let failure = DiskFailure::from_choice(0);
-        let fired = FailOnceReport {
+        let mut fired = FailOnceReport {
             node: 2,
             failure,
             status: FailOnceStatus::parse("12 3 5 WRITE 2048 8").unwrap(),
             unmounted: false,
+            unwritten_extent: false,
         };
         assert!(fired.failed());
         assert!(
@@ -1456,11 +1462,17 @@ mod tests {
                 .describe()
                 .starts_with("node 2 fail-once disk failed request 5, the 1st plain write")
         );
+        assert!(fired.describe().ends_with("3 of them plain writes"));
+        fired.unwritten_extent = true;
+        assert!(fired.describe().ends_with(
+            "3 of them plain writes; the guest kernel could not convert an unwritten extent"
+        ));
         let quiet = FailOnceReport {
             node: 0,
             failure,
             status: FailOnceStatus::parse("4 1 0").unwrap(),
             unmounted: false,
+            unwritten_extent: false,
         };
         assert!(!quiet.failed());
         assert!(

@@ -54,7 +54,8 @@ request's operation and flags, first sector and length in sectors. The
 supervisor loads it for a DiskFailOnce window
 ([disk faults](../../supervisor/README.md#disk-faults)), and
 [`workloads/faults/tests/disk-fail-once`](../../../../workloads/faults/tests/disk-fail-once)
-replays a failed write, a failed flush and a failed journal commit through it.
+replays a failed write, a failed flush, a failed journal commit and a failed
+write into a preallocated extent through it.
 
 The UML trees lack the generic vDSO time-namespace support and node disks, so
 they omit this series.

@@ -86,7 +86,7 @@ and `nes-film` renders its witness or champion inputs. `nes-core-oracle` takes
 
 ## Browser replay
 
-`tools/pac-man-replay.mjs` in `demos/twin-dragons` replays a `witness-input.json`
+`tools/pac-man-replay.mjs` in `demos/arcade` replays a `witness-input.json`
 from power-on in the browser build of QuickNES and prints the maze clears and
 score. Each witness ends at the same maze count and score there as in the
 native evaluator.

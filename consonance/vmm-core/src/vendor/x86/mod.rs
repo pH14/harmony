@@ -171,6 +171,7 @@ impl Vendor for X86 {
         {
             projected.xsave_restore_bv = restore_bv;
         }
+        projected.host_core_class = None;
         Ok(projected)
     }
 
@@ -238,8 +239,13 @@ impl Vendor for X86 {
         })
     }
 
-    fn project_logical_snapshot(snapshot: &mut VmState, vcpu: &vmm_backend::VcpuState) {
+    fn project_logical_snapshot<B: Backend<A = Self>>(
+        vmm: &Vmm<B>,
+        snapshot: &mut VmState,
+        vcpu: &vmm_backend::VcpuState,
+    ) {
         records::fill_vcpu_state(snapshot, vcpu);
+        snapshot.contract_hash = vmm.contract_hash_for_class_x86(None);
     }
 
     fn regs_view(vcpu: &vmm_backend::VcpuState) -> RegsView {
