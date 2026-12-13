@@ -1338,11 +1338,6 @@ impl WorkerSession {
         Ok(session)
     }
 
-    #[must_use]
-    pub fn process_id(&self) -> Option<u32> {
-        self.process.as_ref().map(Child::id)
-    }
-
     fn check_loaded_image_at(
         &self,
         site: crate::image_identity::GuardSite,
@@ -4550,7 +4545,7 @@ mod tests {
             assert!(matches!(stop, StopReason::Crash { info, .. } if info.kind == expected));
             assert!(!session.abandoned());
         }
-        let pid = session.process_id().unwrap();
+        let pid = session.process.as_ref().unwrap().id();
         assert!(
             Command::new("/bin/kill")
                 .args(["-KILL", &pid.to_string()])

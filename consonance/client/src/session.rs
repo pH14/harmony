@@ -30,10 +30,6 @@ fn default_cmdline() -> &'static str {
 const DEFAULT_SEED: u64 = 0;
 const DEFAULT_RUN_BUDGET: u64 = 2_000_000_000;
 pub const PAGE_SIZE: usize = 4096;
-#[cfg(target_arch = "x86_64")]
-pub const RAM_GPA_BASE: u64 = 0;
-#[cfg(target_arch = "aarch64")]
-pub const RAM_GPA_BASE: u64 = 0x4000_0000;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum GuestContract {
@@ -984,18 +980,6 @@ fn format_session_identity(image_identity: [u8; 32], config: &SessionConfig) -> 
     )
 }
 
-fn image_identity(kernel: &[u8], initramfs: &[u8]) -> Result<[u8; 32], String> {
-    image_identity_with_config(kernel, initramfs, &SessionConfig::default())
-}
-
-fn image_identity_with_config(
-    kernel: &[u8],
-    initramfs: &[u8],
-    config: &SessionConfig,
-) -> Result<[u8; 32], String> {
-    image_identity_with_config_and_payloads(kernel, initramfs, config, &[])
-}
-
 fn image_identity_with_config_and_payloads(
     kernel: &[u8],
     initramfs: &[u8],
@@ -1071,10 +1055,6 @@ fn image_identity_with_loaded_executable(
 fn update_digest_field(digest: &mut Sha256, bytes: &[u8]) {
     digest.update((bytes.len() as u64).to_le_bytes());
     digest.update(bytes);
-}
-
-pub fn image_identity_hex(kernel: &[u8], initramfs: &[u8]) -> Result<String, String> {
-    Ok(bytes_hex(&image_identity(kernel, initramfs)?))
 }
 
 fn bytes_hex(bytes: &[u8]) -> String {
