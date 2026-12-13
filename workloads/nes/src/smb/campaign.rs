@@ -72,33 +72,6 @@ impl SmbCampaignConfig {
     }
 }
 
-pub fn run_smb_campaign<M, P>(
-    game: &SmbGame<M, P>,
-    config: &SmbCampaignConfig,
-    origin: &SmbCampaignOrigin<M, P>,
-    stream: &mut dyn Write,
-) -> Result<SmbCampaignModeReport, Box<dyn Error>>
-where
-    M: NesBackend<P>,
-    P: SnapshotState,
-{
-    run_smb_campaign_with_progress(game, config, origin, stream, None)
-}
-
-pub fn run_smb_campaign_with_progress<M, P>(
-    game: &SmbGame<M, P>,
-    config: &SmbCampaignConfig,
-    origin: &SmbCampaignOrigin<M, P>,
-    stream: &mut dyn Write,
-    progress: Option<&mut dyn Write>,
-) -> Result<SmbCampaignModeReport, Box<dyn Error>>
-where
-    M: NesBackend<P>,
-    P: SnapshotState,
-{
-    run_smb_campaign_checkpointed(game, config, origin, stream, progress).map(|(report, _)| report)
-}
-
 pub fn run_smb_campaign_checkpointed<M, P>(
     game: &SmbGame<M, P>,
     config: &SmbCampaignConfig,
@@ -111,19 +84,6 @@ where
     P: SnapshotState,
 {
     run_campaign_checkpointed(game, &config.generic(), origin, stream, progress)
-}
-
-pub fn replay_smb_campaign<M, P>(
-    game: &SmbGame<M, P>,
-    stream_bytes: &[u8],
-    origin_source: Option<&ArchiveSource<SmbArchiveReport>>,
-) -> Result<SmbCampaignModeReport, Box<dyn Error>>
-where
-    M: NesBackend<P>,
-    P: SnapshotState,
-{
-    replay_smb_campaign_checkpointed(game, stream_bytes, origin_source, None)
-        .map(|(report, _)| report)
 }
 
 pub fn replay_smb_campaign_checkpointed<M, P>(
@@ -232,7 +192,8 @@ mod tests {
         origin: &SmbCampaignOrigin,
         stream: &mut dyn std::io::Write,
     ) -> Result<super::SmbCampaignModeReport, Box<dyn std::error::Error>> {
-        super::run_smb_campaign(&test_game(rom), config, origin, stream)
+        super::run_smb_campaign_checkpointed(&test_game(rom), config, origin, stream, None)
+            .map(|(report, _)| report)
     }
 
     fn run_smb_campaign_with_progress(
@@ -242,7 +203,8 @@ mod tests {
         stream: &mut dyn std::io::Write,
         progress: Option<&mut dyn std::io::Write>,
     ) -> Result<super::SmbCampaignModeReport, Box<dyn std::error::Error>> {
-        super::run_smb_campaign_with_progress(&test_game(rom), config, origin, stream, progress)
+        super::run_smb_campaign_checkpointed(&test_game(rom), config, origin, stream, progress)
+            .map(|(report, _)| report)
     }
 
     fn run_smb_campaign_checkpointed(
@@ -261,7 +223,8 @@ mod tests {
         stream_bytes: &[u8],
         origin_source: Option<&ArchiveSource<SmbArchiveReport>>,
     ) -> Result<super::SmbCampaignModeReport, Box<dyn std::error::Error>> {
-        super::replay_smb_campaign(&test_game(rom), stream_bytes, origin_source)
+        super::replay_smb_campaign_checkpointed(&test_game(rom), stream_bytes, origin_source, None)
+            .map(|(report, _)| report)
     }
 
     fn replay_smb_campaign_checkpointed(
