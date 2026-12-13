@@ -350,14 +350,6 @@ impl ChordVocabulary {
         };
         hold_in(rand, stratum)
     }
-
-    #[must_use]
-    pub fn longest_hold(&self) -> u8 {
-        self.short_hold
-            .1
-            .max(self.long_hold.1)
-            .max(self.tap.map_or(0, |tap| tap.hold_frames.1))
-    }
 }
 
 fn below(rand: &mut RomuDuoJrRand, choices: usize) -> Result<usize, Box<dyn Error>> {
@@ -513,7 +505,6 @@ mod tests {
             }
         }
         assert!((850..=1_150).contains(&taps), "taps {taps}");
-        assert_eq!(chords.longest_hold(), 120);
     }
 
     fn shares(
