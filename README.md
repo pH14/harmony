@@ -22,12 +22,6 @@ made me want such testing capability for my own side projects, and since I canno
 to build Harmony instead as an experiment. It’s been a fascinating way to explore the problem space and future of software testing &
 quality more deeply.
 
-> [!IMPORTANT]
-> As you will likely be able to tell, outside of this intro, Harmony is heavily AI-authored. This is rather fundamental, as Harmony both takes on massive
-technical scope and is built as a passion project that fits within the quiet gaps of my life outside of family, friends, and work. While I cannot yet vouch
-> for the state of the repo at any given moment in time, what I can say of the project, is that a lot of thinking, design, effort, hardware, and tokens have
-> gone into, and will continue to go into, making Harmony something of value, both for myself, and perhaps, for you too.
-
 ---
 
 > [!WARNING]
