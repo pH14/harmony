@@ -457,17 +457,6 @@ impl<B: Backend<A: Vendor>> ControlServer<B> {
         self.vmm.as_mut()
     }
 
-    pub fn session_virtual_time_trace(&self) -> Option<SessionVirtualTimeTrace> {
-        let mut segments = self.session_trace.clone();
-        if let Some(trace) = self.vmm.as_ref().and_then(Vmm::virtual_time_trace) {
-            segments.push(SessionTraceSegment::capture(
-                self.session_trace_start,
-                trace,
-            ));
-        }
-        (!segments.is_empty()).then(|| SessionVirtualTimeTrace::from_segments(segments))
-    }
-
     pub fn take_session_virtual_time_trace(&mut self) -> Option<SessionVirtualTimeTrace> {
         let mut segments = std::mem::take(&mut self.session_trace);
         if let Some(trace) = self.vmm.as_ref().and_then(Vmm::virtual_time_trace) {
@@ -4885,7 +4874,7 @@ mod tests {
 
     fn accumulated_session_trace() -> crate::session_trace::SessionVirtualTimeTrace {
         accumulated_session_server()
-            .session_virtual_time_trace()
+            .take_session_virtual_time_trace()
             .expect("virtual_time control server produces a session trace")
     }
 
@@ -4933,9 +4922,7 @@ mod tests {
     fn taking_the_session_trace_returns_and_drains_completed_segments() {
         let mut server = accumulated_session_server();
         let before = server.vmm_mut().unwrap().state_hash().unwrap();
-        let viewed = server.session_virtual_time_trace().unwrap();
         let taken = server.take_session_virtual_time_trace().unwrap();
-        assert_eq!(taken, viewed);
         assert_eq!(taken.segments().len(), 3);
 
         let live_only = server.take_session_virtual_time_trace().unwrap();
