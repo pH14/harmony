@@ -42,7 +42,6 @@ mod tests {
             guest_base: 0,
             vns_base,
         })
-        .expect("valid 1:1 config")
     }
 
     #[test]

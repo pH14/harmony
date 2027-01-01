@@ -743,8 +743,6 @@ pub struct VirtualTimeCheckpoint {
 pub enum VirtualTimeError {
     #[error(transparent)]
     Backend(#[from] vmm_backend::BackendError),
-    #[error(transparent)]
-    Clock(#[from] vtime::VtimeError),
     #[error("checkpoint interval must be at least one event")]
     ZeroCheckpointInterval,
     #[error("idle exit has no scheduled interrupt deadline")]
@@ -788,7 +786,7 @@ impl<B: Backend> VirtualTimeRunLoop<B> {
         Ok(Self {
             backend,
             timing,
-            clock: VClock::new(clock_config)?,
+            clock: VClock::new(clock_config),
             idle: IdlePlanner::new(),
             timers: TimerQueue::new(),
             pending: BTreeMap::new(),

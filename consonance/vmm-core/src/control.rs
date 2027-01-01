@@ -84,7 +84,7 @@ fn restore_defers_materialization(mode: RestoreMode) -> bool {
 fn restore_error_is_precommit(error: &VmmError) -> bool {
     matches!(
         error,
-        VmmError::ContractViolation(_) | VmmError::Snapshot(_) | VmmError::Vtime(_)
+        VmmError::ContractViolation(_) | VmmError::Snapshot(_)
     )
 }
 

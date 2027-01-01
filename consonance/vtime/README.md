@@ -10,11 +10,9 @@ host-clock or hypervisor dependency.
 deltas. Guest counter ticks are derived from the configured frequency and base
 with integer arithmetic. Addition saturates at `u64::MAX`.
 
-`TimerQueue` stores one-shot and periodic deadlines in a `BTreeMap`, ordered by
-deadline and insertion sequence. Equal deadlines fire FIFO. Rescheduling a
-token replaces its old entry; periodic timers re-arm from the fired deadline,
-so late delivery does not accumulate drift. A zero period is rejected and a
-deadline beyond the representable range drops the periodic timer.
+`TimerQueue` stores one-shot deadlines in a `BTreeMap`, ordered by deadline and
+insertion sequence. Equal deadlines fire FIFO. Rescheduling a token replaces
+its old entry.
 
 `IdlePlanner` returns the deterministic gap from the current clock to the next
 deadline. `pvclock` defines the 4 KiB guest page, its seqlock stamping protocol,

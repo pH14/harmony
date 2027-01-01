@@ -762,9 +762,6 @@ dependencies = [
 [[package]]
 name = "vtime"
 version = "0.1.0"
-dependencies = [
- "thiserror",
-]
 
 [[package]]
 name = "windows-link"
