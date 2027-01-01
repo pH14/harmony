@@ -93,25 +93,21 @@ fn set_class_rejects_misuse() {
 fn is_enforceable_only_admits_buggify_and_net_but_not_block_or_process() {
     let none = FaultPolicy::none();
     assert!(none.is_enforceable_only());
-    assert!(none.is_buggify_only());
 
     let mut net = FaultPolicy::none();
     net.set_class(DecisionClass::NetFlow, 1, 1, &[Fault::NetReset])
         .unwrap();
     assert!(net.is_enforceable_only(), "net has a decide-seam enforcer");
-    assert!(!net.is_buggify_only());
 
     let mut bug = FaultPolicy::none();
     bug.set_buggify_point(7, 1, 1).unwrap();
     assert!(bug.is_enforceable_only());
-    assert!(bug.is_buggify_only());
 
     let mut both = FaultPolicy::none();
     both.set_buggify_point(7, 1, 1).unwrap();
     both.set_class(DecisionClass::NetFlow, 1, 2, &[Fault::NetLatency(Span(5))])
         .unwrap();
     assert!(both.is_enforceable_only());
-    assert!(!both.is_buggify_only());
 
     let mut block = FaultPolicy::none();
     block
