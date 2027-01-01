@@ -9,7 +9,6 @@ fn clock(base: u64, hz: u64, guest_base: u64) -> VClock {
         guest_base,
         vns_base: base,
     })
-    .expect("all clock configurations are valid")
 }
 
 proptest! {

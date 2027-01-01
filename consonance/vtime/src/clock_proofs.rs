@@ -10,8 +10,7 @@ fn advance_is_monotone() {
         guest_hz: kani::any(),
         guest_base: kani::any(),
         vns_base: initial,
-    })
-    .expect("all configurations are valid");
+    });
     clock.advance(delta);
     assert!(clock.vns() >= initial);
 }
@@ -22,7 +21,6 @@ fn guest_ticks_is_total() {
         guest_hz: kani::any(),
         guest_base: kani::any(),
         vns_base: kani::any(),
-    })
-    .expect("all configurations are valid");
+    });
     let _ = clock.guest_ticks();
 }

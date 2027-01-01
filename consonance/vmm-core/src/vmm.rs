@@ -89,8 +89,6 @@ pub enum VmmError {
     VendorBoot(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error("contract violation: {0}")]
     ContractViolation(String),
-    #[error("v-time error: {0}")]
-    Vtime(#[from] vtime::VtimeError),
     #[error("snapshot error")]
     Snapshot(#[from] crate::snapshot::SnapshotError),
     #[error("service channel error")]
@@ -229,7 +227,7 @@ impl VtimeWiring {
     pub fn new_virtual_time(cfg: VClockConfig, seed: u64) -> Result<VtimeWiring, VmmError> {
         Ok(VtimeWiring {
             cfg,
-            clock: VClock::new(cfg)?,
+            clock: VClock::new(cfg),
             entropy: SeededEntropy::new(seed),
             guest_clock_offset: 0,
         })
@@ -959,7 +957,7 @@ where
             })?;
             let mut cfg = vt.cfg;
             cfg.vns_base = snap.vns;
-            let clock = VClock::new(cfg)?;
+            let clock = VClock::new(cfg);
             let mut entropy = vt.entropy.clone();
             entropy.restore_state(&snap.entropy).map_err(|e| {
                 VmmError::ContractViolation(format!("entropy snapshot rejected on restore: {e:?}"))
@@ -1088,7 +1086,7 @@ where
                 }
                 let mut cfg = vt.cfg;
                 cfg.vns_base = svt.snapshot_vns;
-                let clock = VClock::new(cfg)?;
+                let clock = VClock::new(cfg);
                 let mut entropy = vt.entropy.clone();
                 entropy.restore_state(s.entropy_bytes()).map_err(|e| {
                     VmmError::ContractViolation(format!(

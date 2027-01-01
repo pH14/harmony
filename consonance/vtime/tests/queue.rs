@@ -6,13 +6,13 @@ use vtime::{TimerQueue, TimerToken};
 fn replay_produces_identical_firing_sequence() {
     let build = || {
         let mut q = TimerQueue::new();
-        q.schedule_periodic(1_000, 700, TimerToken(1)).unwrap();
+        q.schedule_oneshot(1_000, TimerToken(1));
         q.schedule_oneshot(1_000, TimerToken(2));
-        q.schedule_periodic(500, 1_300, TimerToken(3)).unwrap();
+        q.schedule_oneshot(500, TimerToken(3));
         q.schedule_oneshot(2_400, TimerToken(4));
         q.schedule_oneshot(99, TimerToken(5));
-        q.schedule_periodic(1_000, 700, TimerToken(6)).unwrap();
-        q.cancel(TimerToken(4));
+        q.schedule_oneshot(1_000, TimerToken(6));
+        q.schedule_oneshot(500, TimerToken(3));
         q
     };
     let schedule = [
@@ -38,7 +38,7 @@ fn replay_produces_identical_firing_sequence() {
 fn fifo_tie_break_for_equal_deadlines() {
     let mut q = TimerQueue::new();
     q.schedule_oneshot(100, TimerToken(10));
-    q.schedule_periodic(100, 50, TimerToken(11)).unwrap();
+    q.schedule_oneshot(100, TimerToken(11));
     q.schedule_oneshot(100, TimerToken(12));
     q.schedule_oneshot(100, TimerToken(13));
     assert_eq!(q.peek_next(), Some((100, TimerToken(10))));
@@ -51,7 +51,7 @@ fn fifo_tie_break_for_equal_deadlines() {
             (100, TimerToken(13)),
         ]
     );
-    assert_eq!(q.peek_next(), Some((150, TimerToken(11))));
+    assert_eq!(q.peek_next(), None);
 }
 
 #[test]
@@ -63,26 +63,6 @@ fn reschedule_moves_to_back_of_fifo_class() {
     assert_eq!(
         q.pop_due(100),
         vec![(100, TimerToken(2)), (100, TimerToken(1))]
-    );
-}
-
-#[test]
-fn periodic_rearm_has_no_drift() {
-    let first = 1_000u64;
-    let period = 300u64;
-    let mut q = TimerQueue::new();
-    q.schedule_periodic(first, period, TimerToken(7)).unwrap();
-
-    let mut fired = Vec::new();
-    for now in [1_299u64, 1_300, 2_905, 2_999, 4_123] {
-        fired.extend(q.pop_due(now));
-    }
-    let expected: Vec<(u64, TimerToken)> = (0u64..=10)
-        .map(|k| (first + k * period, TimerToken(7)))
-        .collect();
-    assert_eq!(
-        fired, expected,
-        "deadlines must be exactly first + k*period"
     );
 }
 

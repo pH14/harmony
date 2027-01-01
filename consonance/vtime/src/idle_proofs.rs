@@ -29,8 +29,7 @@ fn advance_lands_clock_at_deadline_or_clamps() {
         guest_hz: 1,
         guest_base: 0,
         vns_base,
-    })
-    .expect("all clock configurations are valid");
+    });
     clk.advance(a.advance_vns);
     let landed = clk.vns();
 

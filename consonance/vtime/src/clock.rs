@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use crate::VtimeError;
-
 const NS_PER_SEC: u128 = 1_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,11 +16,11 @@ pub struct VClock {
 }
 
 impl VClock {
-    pub fn new(cfg: VClockConfig) -> Result<Self, VtimeError> {
-        Ok(Self {
+    pub fn new(cfg: VClockConfig) -> Self {
+        Self {
             current_vns: cfg.vns_base,
             cfg,
-        })
+        }
     }
 
     pub fn vns(&self) -> u64 {
@@ -57,7 +55,6 @@ mod tests {
             guest_base: 7,
             vns_base,
         })
-        .expect("all clock configurations are valid")
     }
 
     #[test]
