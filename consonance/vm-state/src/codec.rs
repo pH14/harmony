@@ -242,17 +242,6 @@ impl VmState {
             engine_state: engine_state.unwrap_or_default(),
         })
     }
-
-    pub fn peek_version(bytes: &[u8]) -> Result<u16, VmStateError> {
-        let header = HeaderWire::read_from_prefix(bytes)
-            .map_err(|_| VmStateError::Truncated)?
-            .0;
-        let magic = header.magic.get();
-        if magic != VM_STATE_MAGIC {
-            return Err(VmStateError::BadMagic(magic));
-        }
-        Ok(header.version.get())
-    }
 }
 
 pub(crate) fn encoding_capacity(

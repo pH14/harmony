@@ -41,11 +41,10 @@ complete output size once, so growing the output cannot repeatedly copy earlier
 sections or leave capacity sized for an extra growth step. MSR and timer records
 are written directly into that output, without temporary section buffers.
 
-`peek_version` validates the magic and reads the version without decoding the
-rest of the blob. `VM_STATE_VERSION` and `ARM64_VM_STATE_VERSION` identify the
-respective x86 and Arm writer and reader formats. The restore-bits section is
-validated for wire shape here; vmm-core owns
-any backend-specific validation of the captured XSAVE image.
+`VM_STATE_VERSION` and `ARM64_VM_STATE_VERSION` identify the respective x86 and
+Arm writer and reader formats. The restore-bits section is validated for wire
+shape here; vmm-core owns any backend-specific validation of the captured XSAVE
+image.
 
 X86 tag 16 carries the entire variable-length KVM nested-state header and
 payload. The codec checks the declared size and the supported 128–8320 byte

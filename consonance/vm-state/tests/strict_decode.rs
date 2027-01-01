@@ -76,13 +76,12 @@ fn unsupported_versions_are_rejected() {
 }
 
 #[test]
-fn current_version_round_trips_and_peeks() {
+fn current_version_round_trips() {
     let blob = valid();
     assert_eq!(
         u16::from_le_bytes(blob[4..6].try_into().unwrap()),
         VM_STATE_VERSION
     );
-    assert_eq!(VmState::peek_version(&blob), Ok(VM_STATE_VERSION));
     assert_eq!(VmState::decode(&blob).unwrap().encode().unwrap(), blob);
 }
 
@@ -388,7 +387,6 @@ proptest! {
     #[test]
     fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
         let _ = VmState::decode(&bytes);
-        let _ = VmState::peek_version(&bytes);
     }
 
     #[test]
