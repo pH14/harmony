@@ -198,12 +198,6 @@ impl FaultPolicy {
         self.buggify.sample(point, rng)
     }
 
-    pub fn is_buggify_only(&self) -> bool {
-        self.net == ClassPolicy::none()
-            && self.block == ClassPolicy::none()
-            && self.process == ClassPolicy::none()
-    }
-
     pub fn is_enforceable_only(&self) -> bool {
         self.block == ClassPolicy::none()
             && self.process == ClassPolicy::none()
