@@ -60,10 +60,6 @@ impl GicIntId {
     pub const SPURIOUS: GicIntId = GicIntId(1023);
     pub const MAX_SPI: u32 = 1019;
 
-    pub fn is_sgi(self) -> bool {
-        self.0 < 16
-    }
-
     pub fn is_ppi(self) -> bool {
         (16..32).contains(&self.0)
     }
@@ -192,9 +188,6 @@ mod tests {
 
     #[test]
     fn gic_intid_classes_are_the_gicv3_identity_space() {
-        assert!(GicIntId(0).is_sgi());
-        assert!(GicIntId(15).is_sgi());
-        assert!(!GicIntId(16).is_sgi());
         assert!(GicIntId(16).is_ppi());
         assert!(GicIntId(31).is_ppi());
         assert!(!GicIntId(32).is_ppi());

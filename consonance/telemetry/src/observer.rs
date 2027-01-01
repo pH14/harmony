@@ -20,7 +20,6 @@ impl Observer for NullObserver {
 pub struct NdjsonRecorder<W: Write> {
     writer: W,
     first_error: Option<io::Error>,
-    failed: bool,
 }
 
 impl<W: Write> NdjsonRecorder<W> {
@@ -28,12 +27,11 @@ impl<W: Write> NdjsonRecorder<W> {
         NdjsonRecorder {
             writer,
             first_error: None,
-            failed: false,
         }
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
-        if self.failed {
+        if self.first_error.is_some() {
             return Err(io::Error::other(
                 "recorder is incomplete after a write failure",
             ));
@@ -41,7 +39,6 @@ impl<W: Write> NdjsonRecorder<W> {
         match self.writer.flush() {
             Ok(()) => Ok(()),
             Err(error) => {
-                self.failed = true;
                 self.first_error = Some(io::Error::new(error.kind(), error.to_string()));
                 Err(error)
             }
@@ -50,10 +47,6 @@ impl<W: Write> NdjsonRecorder<W> {
 
     pub fn error(&self) -> Option<&io::Error> {
         self.first_error.as_ref()
-    }
-
-    pub fn take_error(&mut self) -> Option<io::Error> {
-        self.first_error.take()
     }
 
     pub fn into_inner(self) -> W {
@@ -69,11 +62,10 @@ impl<W: Write> NdjsonRecorder<W> {
 
 impl<W: Write> Observer for NdjsonRecorder<W> {
     fn emit(&mut self, ev: &Event) {
-        if self.failed {
+        if self.first_error.is_some() {
             return;
         }
         if let Err(e) = self.write_line(ev) {
-            self.failed = true;
             self.first_error = Some(e);
         }
     }
@@ -144,8 +136,6 @@ mod tests {
         rec.emit(&sample(0));
         rec.emit(&sample(1));
         assert!(rec.error().is_some());
-        assert!(rec.take_error().is_some());
-        assert!(rec.error().is_none());
     }
 
     struct FailsOnceAfterPartialWrite {
@@ -175,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn taking_a_write_error_does_not_resume_a_partial_record() {
+    fn write_error_does_not_resume_a_partial_record() {
         let writer = FailsOnceAfterPartialWrite {
             bytes: Vec::new(),
             writes: 0,
@@ -184,7 +174,7 @@ mod tests {
         rec.emit(&sample(0));
         let incomplete = rec.writer.bytes.clone();
         assert_eq!(incomplete.len(), 5);
-        assert!(rec.take_error().is_some());
+        assert!(rec.error().is_some());
         rec.emit(&sample(1));
         assert_eq!(rec.writer.bytes, incomplete);
         assert!(rec.flush().is_err());
@@ -221,7 +211,7 @@ mod tests {
         rec.emit(&sample(0));
         let written = rec.writer.bytes.clone();
         assert!(rec.flush().is_err());
-        assert!(rec.take_error().is_some());
+        assert!(rec.error().is_some());
         rec.emit(&sample(1));
         assert_eq!(rec.writer.bytes, written);
         assert!(rec.flush().is_err());
